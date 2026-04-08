@@ -1,0 +1,38 @@
+.ProseMirror {
+  min-height: 520px;
+  outline: none;
+  white-space: pre-wrap;
+}
+
+.ProseMirror p {
+  margin: 0 0 1rem;
+  line-height: 1.8;
+}
+
+.ProseMirror h1,
+.ProseMirror h2,
+.ProseMirror h3 {
+  margin: 2rem 0 1rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.ProseMirror blockquote {
+  border-left: 3px solid rgb(var(--color-border));
+  margin: 1rem 0;
+  padding-left: 1rem;
+  color: rgb(var(--color-text-muted));
+}
+
+.ProseMirror ul,
+.ProseMirror ol {
+  margin: 1rem 0 1rem 1.5rem;
+}
+
+.ProseMirror .is-editor-empty:first-child::before {
+  color: rgb(var(--color-text-muted));
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}

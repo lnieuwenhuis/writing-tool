@@ -1,0 +1,79 @@
+import { Readable } from 'stream'
+import { google, type drive_v3 } from 'googleapis'
+
+export class DriveClient {
+  private readonly drive: drive_v3.Drive
+
+  constructor(auth: Parameters<typeof google.drive>[0]['auth']) {
+    this.drive = google.drive({
+      version: 'v3',
+      auth
+    })
+  }
+
+  async listDocs(parentId?: string): Promise<
+    Array<{ id: string; name: string; modifiedTime?: string; parents?: string[] }>
+  > {
+    const queryParts = ["mimeType = 'application/vnd.google-apps.document'", 'trashed = false']
+    if (parentId) {
+      queryParts.push(`'${parentId}' in parents`)
+    }
+
+    const response = await this.drive.files.list({
+      q: queryParts.join(' and '),
+      fields: 'files(id,name,modifiedTime,parents)',
+      orderBy: 'modifiedTime desc',
+      pageSize: 100
+    })
+
+    return (response.data.files ?? [])
+      .filter((file): file is drive_v3.Schema$File & { id: string; name: string } => Boolean(file.id && file.name))
+      .map((file) => ({
+        id: file.id,
+        name: file.name,
+        modifiedTime: file.modifiedTime ?? undefined,
+        parents: file.parents ?? undefined
+      }))
+  }
+
+  async exportDoc(fileId: string): Promise<string> {
+    const response = await this.drive.files.export(
+      {
+        fileId,
+        mimeType: 'text/html'
+      },
+      {
+        responseType: 'arraybuffer'
+      }
+    )
+
+    return Buffer.from(response.data as ArrayBuffer).toString('utf-8')
+  }
+
+  async createDoc(name: string, html: string, parentId?: string): Promise<string> {
+    const response = await this.drive.files.create({
+      requestBody: {
+        name,
+        mimeType: 'application/vnd.google-apps.document',
+        parents: parentId ? [parentId] : undefined
+      },
+      media: {
+        mimeType: 'text/html',
+        body: Readable.from([html])
+      },
+      fields: 'id'
+    })
+
+    return response.data.id ?? ''
+  }
+
+  async updateDoc(fileId: string, html: string): Promise<void> {
+    await this.drive.files.update({
+      fileId,
+      media: {
+        mimeType: 'text/html',
+        body: Readable.from([html])
+      }
+    })
+  }
+}
