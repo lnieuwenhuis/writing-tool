@@ -1,5 +1,6 @@
 appId: com.larsnieuwenhuis.writingtool
 productName: WritingTool
+copyright: Copyright © 2026 Lars Nieuwenhuis
 directories:
   buildResources: build
 files:
@@ -13,24 +14,32 @@ asarUnpack:
   - resources/**
 win:
   executableName: WritingTool
+  icon: build/icon.ico
 nsis:
-  artifactName: ${name}-${version}-setup.${ext}
+  artifactName: ${productName}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 mac:
+  icon: build/icon.icns
   entitlementsInherit: build/entitlements.mac.plist
   category: public.app-category.productivity
+  hardenedRuntime: false
+  extendInfo:
+    CFBundleDisplayName: WritingTool
+    CFBundleName: WritingTool
+    CFBundleGetInfoString: WritingTool 1.0.0
   target:
     - dmg
   notarize: false
 dmg:
-  artifactName: ${name}-${version}.${ext}
+  artifactName: ${productName}-${version}.${ext}
 linux:
+  icon: build/icon.png
   target:
     - AppImage
   maintainer: larsnieuwenhuis
   category: Office
 appImage:
-  artifactName: ${name}-${version}.${ext}
+  artifactName: ${productName}-${version}.${ext}
 npmRebuild: false

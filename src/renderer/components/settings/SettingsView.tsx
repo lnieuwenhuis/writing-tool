@@ -5,8 +5,12 @@ import { useAppStore } from '@renderer/stores/use-app-store'
 export function SettingsView(): JSX.Element {
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
+  const loadWorkspace = useAppStore((state) => state.loadWorkspace)
   const rerunSetup = useAppStore((state) => state.rerunSetup)
   const [draft, setDraft] = useState(settings)
+  const [googleBusy, setGoogleBusy] = useState<'connect' | 'sync' | 'disconnect' | null>(null)
+  const [googleFeedback, setGoogleFeedback] = useState<string>()
+  const [googleError, setGoogleError] = useState<string>()
 
   useEffect(() => {
     setDraft(settings)
@@ -14,6 +18,93 @@ export function SettingsView(): JSX.Element {
 
   if (!settings || !draft) {
     return <div className="h-full bg-bg" />
+  }
+
+  const googleAuth = draft.googleAuth ?? { connected: false }
+
+  const handleGoogleConnect = async (): Promise<void> => {
+    if (typeof window.api.google.connect !== 'function') {
+      setGoogleError('Google integration is not loaded in this app session. Quit WritingTool completely and reopen it.')
+      setGoogleFeedback(undefined)
+      return
+    }
+
+    if (!googleAuth.clientId?.trim()) {
+      setGoogleError('Enter a Google OAuth client ID first.')
+      setGoogleFeedback(undefined)
+      return
+    }
+
+    setGoogleBusy('connect')
+    setGoogleError(undefined)
+    setGoogleFeedback(undefined)
+
+    try {
+      const connectedSettings = await window.api.google.connect({
+        clientId: googleAuth.clientId.trim(),
+        clientSecret: googleAuth.clientSecret?.trim() || undefined
+      })
+      setDraft(connectedSettings)
+
+      const summary = await window.api.google.syncImports()
+      await loadWorkspace()
+
+      setGoogleFeedback(
+        `Connected${connectedSettings.googleAuth?.email ? ` as ${connectedSettings.googleAuth.email}` : ''}. Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
+      )
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google connection failed')
+    } finally {
+      setGoogleBusy(null)
+    }
+  }
+
+  const handleGoogleSync = async (): Promise<void> => {
+    if (typeof window.api.google.syncImports !== 'function') {
+      setGoogleError('Google integration is not loaded in this app session. Quit WritingTool completely and reopen it.')
+      setGoogleFeedback(undefined)
+      return
+    }
+
+    setGoogleBusy('sync')
+    setGoogleError(undefined)
+    setGoogleFeedback(undefined)
+
+    try {
+      const summary = await window.api.google.syncImports()
+      await loadWorkspace()
+
+      setGoogleFeedback(
+        `Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
+      )
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google sync failed')
+    } finally {
+      setGoogleBusy(null)
+    }
+  }
+
+  const handleGoogleDisconnect = async (): Promise<void> => {
+    if (typeof window.api.google.disconnect !== 'function') {
+      setGoogleError('Google integration is not loaded in this app session. Quit WritingTool completely and reopen it.')
+      setGoogleFeedback(undefined)
+      return
+    }
+
+    setGoogleBusy('disconnect')
+    setGoogleError(undefined)
+    setGoogleFeedback(undefined)
+
+    try {
+      const disconnectedSettings = await window.api.google.disconnect()
+      setDraft(disconnectedSettings)
+      await loadWorkspace()
+      setGoogleFeedback('Disconnected Google account. Imported content already stored locally remains available.')
+    } catch (error) {
+      setGoogleError(error instanceof Error ? error.message : 'Google disconnect failed')
+    } finally {
+      setGoogleBusy(null)
+    }
   }
 
   return (
@@ -122,32 +213,36 @@ export function SettingsView(): JSX.Element {
           </Card>
 
           <Card className="p-5">
-            <SectionTitle title="Google Docs" subtitle="Store OAuth client details for future import/export." />
+            <SectionTitle
+              title="Google Docs"
+              subtitle="Connect once to import actual chapter text and parse existing Google Doc bibles."
+            />
             <div className="mt-4 space-y-4">
               <Field label="Client ID">
                 <Input
-                  value={draft.googleAuth?.clientId ?? ''}
+                  value={googleAuth.clientId ?? ''}
                   onChange={(event) =>
                     setDraft({
                       ...draft,
                       googleAuth: {
-                        ...draft.googleAuth,
-                        connected: draft.googleAuth?.connected ?? false,
+                        ...googleAuth,
+                        connected: googleAuth.connected ?? false,
                         clientId: event.target.value
                       }
                     })
                   }
                 />
               </Field>
-              <Field label="Client Secret">
+              <Field label="Client Secret (Optional)">
                 <Input
-                  value={draft.googleAuth?.clientSecret ?? ''}
+                  type="password"
+                  value={googleAuth.clientSecret ?? ''}
                   onChange={(event) =>
                     setDraft({
                       ...draft,
                       googleAuth: {
-                        ...draft.googleAuth,
-                        connected: draft.googleAuth?.connected ?? false,
+                        ...googleAuth,
+                        connected: googleAuth.connected ?? false,
                         clientSecret: event.target.value
                       }
                     })
@@ -155,7 +250,40 @@ export function SettingsView(): JSX.Element {
                 />
               </Field>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
-                Connected: {draft.googleAuth?.connected ? `Yes${draft.googleAuth.email ? ` (${draft.googleAuth.email})` : ''}` : 'No'}
+                Connected: {googleAuth.connected ? `Yes${googleAuth.email ? ` (${googleAuth.email})` : ''}` : 'No'}
+              </div>
+              <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
+                `.gdoc` files only contain document pointers. Actual prose import and bible parsing require this one-time Google connection.
+                Desktop-app OAuth credentials may not include a client secret anymore. If Google doesn't show one, leave it blank. Existing imported docs require full Drive access, and table background colors require the Google Docs API too. If you connected before this change, disconnect and reconnect once after enabling both APIs in the same Google Cloud project.
+              </div>
+              {googleFeedback ? (
+                <div className="rounded-2xl border border-success/30 bg-success/10 p-4 text-sm text-success">
+                  {googleFeedback}
+                </div>
+              ) : null}
+              {googleError ? (
+                <div className="rounded-2xl border border-danger/30 bg-danger/10 p-4 text-sm text-danger">
+                  {googleError}
+                </div>
+              ) : null}
+              <div className="flex flex-wrap gap-3">
+                <Button onClick={() => void handleGoogleConnect()} disabled={googleBusy !== null}>
+                  {googleBusy === 'connect' ? 'Connecting...' : 'Connect And Import'}
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => void handleGoogleSync()}
+                  disabled={googleBusy !== null || !googleAuth.connected}
+                >
+                  {googleBusy === 'sync' ? 'Syncing...' : 'Sync Imported Docs'}
+                </Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => void handleGoogleDisconnect()}
+                  disabled={googleBusy !== null || !googleAuth.connected}
+                >
+                  {googleBusy === 'disconnect' ? 'Disconnecting...' : 'Disconnect'}
+                </Button>
               </div>
             </div>
           </Card>

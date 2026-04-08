@@ -34,6 +34,8 @@ export const api: RendererApi = {
   },
   google: {
     status: () => ipcRenderer.invoke('google:status'),
+    connect: (input) => ipcRenderer.invoke('google:connect', input),
+    syncImports: () => ipcRenderer.invoke('google:sync-imports'),
     disconnect: () => ipcRenderer.invoke('google:disconnect')
   }
 }

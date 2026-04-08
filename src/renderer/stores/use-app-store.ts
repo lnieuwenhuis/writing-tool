@@ -124,6 +124,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const snapshot = await window.api.workspace.load()
       hydrateWorkspaceState(set, get, snapshot)
+      const activeChapter = get().currentChapter
+
+      if (activeChapter) {
+        const refreshedSummary = snapshot.chapters.find((chapter) => chapter.id === activeChapter.id)
+
+        if (refreshedSummary) {
+          if (refreshedSummary.updatedAt !== activeChapter.updatedAt) {
+            const refreshedChapter = await window.api.chapters.get({
+              seriesId: refreshedSummary.seriesId,
+              bookId: refreshedSummary.bookId,
+              chapterId: refreshedSummary.id
+            })
+            set({ currentChapter: refreshedChapter })
+          }
+        } else {
+          set({ currentChapter: undefined })
+        }
+      }
+
       const { selectedSeriesId, selectedBookId } = get()
 
       if (selectedSeriesId) {
@@ -312,7 +331,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const summary = await window.api.chapters.update(reconciled)
       set((state) => ({
-        currentChapter: reconciled,
+        currentChapter: {
+          ...reconciled,
+          ...summary
+        },
         chapters: state.chapters
           .map((chapter) => (chapter.id === summary.id ? summary : chapter))
           .sort((left, right) => left.sortOrder - right.sortOrder),
@@ -445,7 +467,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             clientSecret: patch.googleAuth.clientSecret ?? currentSettings.googleAuth?.clientSecret,
             accessToken: patch.googleAuth.accessToken ?? currentSettings.googleAuth?.accessToken,
             refreshToken: patch.googleAuth.refreshToken ?? currentSettings.googleAuth?.refreshToken,
-            expiryDate: patch.googleAuth.expiryDate ?? currentSettings.googleAuth?.expiryDate
+            expiryDate: patch.googleAuth.expiryDate ?? currentSettings.googleAuth?.expiryDate,
+            grantedScopes: patch.googleAuth.grantedScopes ?? currentSettings.googleAuth?.grantedScopes
           }
         : currentSettings.googleAuth
     })

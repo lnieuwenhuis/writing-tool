@@ -1,6 +1,7 @@
 import { app, shell, BrowserWindow, Menu } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { APP_COPYRIGHT, APP_NAME, APP_WEBSITE } from '@shared/app-metadata'
 import { buildAppMenu } from './menu'
 import { registerIpcHandlers } from './ipc/handlers'
 import { attachWindowStatePersistence, getSavedWindowState } from './window-state'
@@ -14,9 +15,9 @@ async function createWindow(): Promise<void> {
     x: savedWindowState.x,
     y: savedWindowState.y,
     show: false,
-    title: 'WritingTool',
+    title: APP_NAME,
     autoHideMenuBar: false,
-    ...(process.platform === 'linux' ? { icon } : {}),
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false
@@ -47,7 +48,19 @@ async function createWindow(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  app.setName(APP_NAME)
   electronApp.setAppUserModelId('com.larsnieuwenhuis.writingtool')
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion(),
+    version: app.getVersion(),
+    website: APP_WEBSITE,
+    copyright: APP_COPYRIGHT
+  })
+
+  if (process.platform === 'darwin') {
+    app.dock?.setIcon(icon)
+  }
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)

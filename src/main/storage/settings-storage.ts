@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { BASE_APP_SETTINGS } from '@shared/types'
 import type { AppSettings, DriveDetectionResult, LocalBootstrapState, SetupStorageInput } from '@shared/types'
 import { detectGoogleDrive, getDetectedStoragePath } from './drive-detector'
@@ -31,10 +31,11 @@ export async function resolveStoragePath(
   const detection = driveDetection ?? (await detectGoogleDrive())
 
   if (bootstrap.storagePathOverride) {
-    return bootstrap.storagePathOverride
+    return normalizeExistingStoragePath(bootstrap.storagePathOverride)
   }
 
-  return getDetectedStoragePath(detection)
+  const detectedPath = getDetectedStoragePath(detection)
+  return detectedPath ? normalizeExistingStoragePath(detectedPath) : undefined
 }
 
 export async function loadSettings(storagePath: string): Promise<AppSettings | undefined> {
@@ -62,14 +63,15 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
 }
 
 export async function initializeStorage(input: SetupStorageInput): Promise<AppSettings> {
-  await ensureDir(input.storagePath)
-  await ensureDir(getSeriesRoot(input.storagePath))
-  await ensureDir(getSessionsDir(input.storagePath))
+  const normalizedStoragePath = await normalizeNewStoragePath(input.storagePath)
+  await ensureDir(normalizedStoragePath)
+  await ensureDir(getSeriesRoot(normalizedStoragePath))
+  await ensureDir(getSessionsDir(normalizedStoragePath))
 
-  const existingSettings = await loadSettings(input.storagePath)
+  const existingSettings = await loadSettings(normalizedStoragePath)
   const nextSettings: AppSettings = {
-    ...(existingSettings ?? createDefaultSettings(input.storagePath)),
-    storagePath: input.storagePath,
+    ...(existingSettings ?? createDefaultSettings(normalizedStoragePath)),
+    storagePath: normalizedStoragePath,
     hasCompletedSetup: true
   }
 
@@ -78,7 +80,7 @@ export async function initializeStorage(input: SetupStorageInput): Promise<AppSe
   const bootstrap = await readBootstrapState()
   await writeBootstrapState({
     ...bootstrap,
-    storagePathOverride: input.storagePath,
+    storagePathOverride: normalizedStoragePath,
     manualStoragePath: input.manualStoragePath ?? false,
     hasCompletedSetup: true
   })
@@ -95,6 +97,24 @@ export async function loadBootstrapContext(): Promise<{
   const bootstrap = await readBootstrapState()
   const driveDetection = await detectGoogleDrive()
   const storagePath = await resolveStoragePath(bootstrap, driveDetection)
+  if (storagePath && bootstrap.storagePathOverride && storagePath !== bootstrap.storagePathOverride) {
+    const legacySettings = await loadSettings(bootstrap.storagePathOverride)
+    const normalizedSettings = await loadSettings(storagePath)
+
+    if (legacySettings && (!normalizedSettings || !normalizedSettings.hasCompletedSetup)) {
+      await saveSettings({
+        ...(normalizedSettings ?? createDefaultSettings(storagePath)),
+        ...legacySettings,
+        storagePath,
+        hasCompletedSetup: true
+      })
+    }
+
+    await writeBootstrapState({
+      ...bootstrap,
+      storagePathOverride: storagePath
+    })
+  }
   const settings = storagePath ? await loadSettings(storagePath) : undefined
   const setupCompleted = Boolean(settings?.hasCompletedSetup || bootstrap.hasCompletedSetup)
 
@@ -141,7 +161,46 @@ function normalizeSettings(_settingsPath: string, settings: AppSettings): AppSet
       clientSecret: settings.googleAuth?.clientSecret,
       accessToken: settings.googleAuth?.accessToken,
       refreshToken: settings.googleAuth?.refreshToken,
-      expiryDate: settings.googleAuth?.expiryDate
+      expiryDate: settings.googleAuth?.expiryDate,
+      grantedScopes: settings.googleAuth?.grantedScopes
     }
   }
+}
+
+async function normalizeExistingStoragePath(storagePath: string): Promise<string> {
+  if (basename(storagePath) === 'WritingTool') {
+    return storagePath
+  }
+
+  const nestedPath = join(storagePath, 'WritingTool')
+  if (await looksLikeWorkspaceRoot(nestedPath)) {
+    return nestedPath
+  }
+
+  return storagePath
+}
+
+async function normalizeNewStoragePath(storagePath: string): Promise<string> {
+  if (basename(storagePath) === 'WritingTool') {
+    return storagePath
+  }
+
+  const nestedPath = join(storagePath, 'WritingTool')
+  if (await looksLikeWorkspaceRoot(nestedPath)) {
+    return nestedPath
+  }
+
+  if (await looksLikeWorkspaceRoot(storagePath)) {
+    return storagePath
+  }
+
+  return nestedPath
+}
+
+async function looksLikeWorkspaceRoot(storagePath: string): Promise<boolean> {
+  return (
+    (await fileExists(getSettingsPath(storagePath))) ||
+    (await fileExists(getSeriesRoot(storagePath))) ||
+    (await fileExists(getSessionsDir(storagePath)))
+  )
 }

@@ -1,11 +1,12 @@
 import { Menu, type BrowserWindow, shell } from 'electron'
+import { APP_NAME } from '@shared/app-metadata'
 
 export function buildAppMenu(mainWindow: BrowserWindow): Menu {
   const template: Electron.MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin'
       ? [
           {
-            label: 'WritingTool',
+            label: APP_NAME,
             submenu: [
               { role: 'about' },
               { type: 'separator' },

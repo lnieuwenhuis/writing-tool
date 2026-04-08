@@ -54,3 +54,12 @@ export async function listJsonFiles(dirPath: string): Promise<string[]> {
   const entries = await listDirectoryEntries(dirPath)
   return entries.filter((entry) => entry.endsWith('.json')).map((entry) => join(dirPath, entry))
 }
+
+export async function listSubdirectories(dirPath: string): Promise<string[]> {
+  if (!(await fileExists(dirPath))) {
+    return []
+  }
+
+  const entries = await fs.readdir(dirPath, { withFileTypes: true })
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+}

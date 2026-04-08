@@ -67,6 +67,7 @@ textarea {
   display: grid;
   height: 100%;
   min-height: 0;
+  position: relative;
 }
 
 .panel-scroll {
@@ -75,10 +76,13 @@ textarea {
 }
 
 .drag-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
   width: 6px;
   cursor: col-resize;
   background: transparent;
-  position: relative;
+  z-index: 20;
 }
 
 .drag-handle::after {

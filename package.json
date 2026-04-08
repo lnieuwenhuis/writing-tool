@@ -1,18 +1,41 @@
 {
   "name": "writing-tool",
+  "productName": "WritingTool",
   "version": "1.0.0",
-  "description": "Desktop writing workspace for fiction authors",
+  "description": "A desktop writing workspace for fiction authors, with chapter drafting, series bibles, and Google Drive-backed sync.",
   "main": "./out/main/index.js",
-  "author": "Lars Nieuwenhuis",
-  "homepage": ".",
+  "author": {
+    "name": "Lars Nieuwenhuis",
+    "url": "https://github.com/lnieuwenhuis"
+  },
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/lnieuwenhuis/writing-tool",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lnieuwenhuis/writing-tool.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lnieuwenhuis/writing-tool/issues"
+  },
+  "keywords": [
+    "writing",
+    "fiction",
+    "novel",
+    "litrpg",
+    "fantasy",
+    "editor",
+    "google-drive",
+    "electron"
+  ],
   "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
     "format": "prettier --write .",
     "lint": "eslint --cache .",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
-    "start": "electron-vite preview",
-    "dev": "electron-vite dev",
+    "start": "node scripts/run-electron-vite.mjs preview",
+    "dev": "node scripts/run-electron-vite.mjs dev",
     "build": "npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && electron-builder --dir",
@@ -29,6 +52,10 @@
     "@tiptap/core": "^2.26.4",
     "@tiptap/extension-character-count": "^2.26.4",
     "@tiptap/extension-placeholder": "^2.26.4",
+    "@tiptap/extension-table": "^2.27.2",
+    "@tiptap/extension-table-cell": "^2.27.2",
+    "@tiptap/extension-table-header": "^2.27.2",
+    "@tiptap/extension-table-row": "^2.27.2",
     "@tiptap/extension-typography": "^2.26.4",
     "@tiptap/html": "^2.26.4",
     "@tiptap/pm": "^2.26.4",
@@ -48,6 +75,7 @@
     "@electron-toolkit/eslint-config-prettier": "^3.0.0",
     "@electron-toolkit/eslint-config-ts": "^3.1.0",
     "@electron-toolkit/tsconfig": "^2.0.0",
+    "@resvg/resvg-js": "^2.6.2",
     "@types/node": "^22.19.1",
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18.3.7",
@@ -59,6 +87,7 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
+    "png-to-ico": "^3.0.1",
     "prettier": "^3.7.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

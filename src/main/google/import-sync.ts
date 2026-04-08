@@ -1,0 +1,247 @@
+import type { AppSettings, BibleEntry, GoogleImportSummary } from '@shared/types'
+import { extractText } from '@shared/utils'
+import { hasNodeType } from '@shared/editor/rich-text-extensions'
+import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/bible-storage'
+import { listChapters, updateChapter } from '../storage/chapter-storage'
+import { listBooks } from '../storage/book-storage'
+import { listSeries } from '../storage/series-storage'
+import { readJson } from '../storage/storage-engine'
+import { DriveClient } from './drive-client'
+import { htmlToTipTap } from './docs-converter'
+import { htmlToStructuredText } from './html-import'
+import { buildConnectedOAuthClient } from './oauth'
+import { parseBibleMarkdown } from './bible-parser'
+
+const HTML_FIDELITY_MARKER = '[google-import-html-v2]'
+
+export async function syncImportedGoogleDocs(
+  storagePath: string,
+  settings: AppSettings
+): Promise<GoogleImportSummary> {
+  const googleAuth = settings.googleAuth
+  if (!googleAuth?.connected || !googleAuth.clientId) {
+    throw new Error('Google Docs sync requires a connected Google account')
+  }
+
+  const oauthClient = buildConnectedOAuthClient(googleAuth)
+  const driveClient = new DriveClient(oauthClient)
+  const summary: GoogleImportSummary = {
+    chaptersImported: 0,
+    bibleEntriesUpserted: 0,
+    bibleEntriesRemoved: 0
+  }
+
+  const seriesList = await listSeries(storagePath)
+  for (const series of seriesList) {
+    const books = await listBooks(storagePath, series.id)
+
+    for (const book of books) {
+      const chapters = await listChapters(storagePath, series.id, book.id)
+      for (const chapter of chapters) {
+        if (!chapter.notes) {
+          continue
+        }
+
+        const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
+        if (!sourcePath) {
+          continue
+        }
+
+        const pointer = await readGoogleDocPointer(sourcePath)
+        if (!pointer.docId) {
+          continue
+        }
+
+        const html = await driveClient.exportDocAs(pointer.docId, 'text/html')
+        if (!shouldImportChapterContent(chapter, html)) {
+          continue
+        }
+
+        await updateChapter(storagePath, {
+          ...chapter,
+          content: htmlToTipTap(html),
+          notes: appendImportMarker(chapter.notes)
+        })
+        summary.chaptersImported += 1
+      }
+    }
+
+    const seriesBibleEntries = await listBibleEntries({
+      storagePath,
+      scope: 'series',
+      seriesId: series.id
+    })
+    const nextSeriesSummary = await syncBibleScope({
+      storagePath,
+      driveClient,
+      scope: 'series',
+      seriesId: series.id,
+      bibleEntries: seriesBibleEntries
+    })
+    summary.bibleEntriesUpserted += nextSeriesSummary.bibleEntriesUpserted
+    summary.bibleEntriesRemoved += nextSeriesSummary.bibleEntriesRemoved
+
+    for (const book of books) {
+      const bookBibleEntries = await listBibleEntries({
+        storagePath,
+        scope: 'book',
+        seriesId: series.id,
+        bookId: book.id
+      })
+      const nextBookSummary = await syncBibleScope({
+        storagePath,
+        driveClient,
+        scope: 'book',
+        seriesId: series.id,
+        bookId: book.id,
+        bibleEntries: bookBibleEntries
+      })
+      summary.bibleEntriesUpserted += nextBookSummary.bibleEntriesUpserted
+      summary.bibleEntriesRemoved += nextBookSummary.bibleEntriesRemoved
+    }
+  }
+
+  return summary
+}
+
+async function syncBibleScope(input: {
+  storagePath: string
+  driveClient: DriveClient
+  scope: 'series' | 'book'
+  seriesId: string
+  bookId?: string
+  bibleEntries: BibleEntry[]
+}): Promise<Pick<GoogleImportSummary, 'bibleEntriesUpserted' | 'bibleEntriesRemoved'>> {
+  const pointerEntries = input.bibleEntries.filter(
+    (entry) =>
+      entry.tags.includes('imported') &&
+      entry.tags.includes('google-doc') &&
+      !entry.tags.includes('parsed-doc')
+  )
+  let upserted = 0
+  let removed = 0
+
+  for (const pointerEntry of pointerEntries) {
+    const sourcePath = extractSourcePathFromFields(pointerEntry.fields)
+    if (!sourcePath) {
+      continue
+    }
+
+    const pointer = await readGoogleDocPointer(sourcePath)
+    if (!pointer.docId) {
+      continue
+    }
+
+    const html = await input.driveClient.exportDocAs(pointer.docId, 'text/html')
+    if (!html.trim()) {
+      continue
+    }
+
+    const markdown = htmlToStructuredText(html)
+    const parsedEntries = parseBibleMarkdown({
+      markdown,
+      scope: input.scope,
+      seriesId: input.seriesId,
+      bookId: input.bookId,
+      sourceDocId: pointer.docId,
+      sourceName: pointerEntry.name
+    })
+    const nextIds = new Set(parsedEntries.map((entry) => entry.id))
+
+    for (const parsedEntry of parsedEntries) {
+      await saveBibleEntry(input.storagePath, {
+        ...parsedEntry,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      })
+      upserted += 1
+    }
+
+    const staleEntries = input.bibleEntries.filter(
+      (entry) =>
+        entry.tags.includes('parsed-doc') &&
+        entry.tags.includes(`source-doc-id:${pointer.docId}`) &&
+        !nextIds.has(entry.id)
+    )
+
+    for (const staleEntry of staleEntries) {
+      await deleteBibleEntry({
+        storagePath: input.storagePath,
+        scope: input.scope,
+        seriesId: input.seriesId,
+        bookId: input.bookId,
+        entryId: staleEntry.id
+      })
+      removed += 1
+    }
+  }
+
+  return {
+    bibleEntriesUpserted: upserted,
+    bibleEntriesRemoved: removed
+  }
+}
+
+function extractSourcePathFromChapterNotes(notes: string): string | undefined {
+  const match = notes.match(/^Path:\s+(.+)$/m)
+  return match?.[1]?.trim()
+}
+
+function extractSourcePathFromFields(fields: BibleEntry['fields']): string | undefined {
+  const field = fields.find((entry) => entry.label === 'Source File')
+  return typeof field?.value === 'string' ? field.value : undefined
+}
+
+async function readGoogleDocPointer(
+  filePath: string
+): Promise<{
+  docId?: string
+  resourceKey?: string
+}> {
+  if (!filePath.endsWith('.gdoc')) {
+    return {}
+  }
+
+  try {
+    const pointer = await readJson<{
+      doc_id?: string
+      resource_key?: string
+    }>(filePath)
+
+    return {
+      docId: pointer.doc_id,
+      resourceKey: pointer.resource_key
+    }
+  } catch {
+    return {}
+  }
+}
+
+function shouldImportChapterContent(
+  chapter: Awaited<ReturnType<typeof listChapters>>[number],
+  html: string
+): boolean {
+  if (!html.trim()) {
+    return false
+  }
+
+  if (!extractText(chapter.content).trim()) {
+    return true
+  }
+
+  const isImportedChapter = chapter.notes?.includes('Imported source:')
+  if (!isImportedChapter || chapter.notes?.includes(HTML_FIDELITY_MARKER)) {
+    return false
+  }
+
+  const sourceContainsTable = /<table[\s>]/i.test(html)
+  return sourceContainsTable && !hasNodeType(chapter.content, 'table')
+}
+
+function appendImportMarker(notes: string): string {
+  if (notes.includes(HTML_FIDELITY_MARKER)) {
+    return notes
+  }
+
+  return `${notes}\n${HTML_FIDELITY_MARKER}`
+}

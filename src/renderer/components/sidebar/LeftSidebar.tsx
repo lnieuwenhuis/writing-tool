@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { BookOpenText, LayoutDashboard, Plus, ScrollText, Settings2 } from 'lucide-react'
+import { APP_NAME, APP_TAGLINE } from '@shared/app-metadata'
 import { Button, EmptyState, Input, Select } from '../common/ui'
+import { AppLogo } from '../common/AppLogo'
 import { useAppStore, getChapterStatusLabel } from '@renderer/stores/use-app-store'
 import { CHAPTER_STATUSES, type ChapterStatus } from '@shared/types'
 import { cn } from '@renderer/lib/cn'
@@ -39,9 +41,12 @@ export function LeftSidebar(): JSX.Element {
   return (
     <aside className="flex h-full min-h-0 flex-col border-r border-border bg-panel">
       <div className="border-b border-border px-4 py-4">
-        <div className="text-lg font-semibold text-text">WritingTool</div>
-        <div className="mt-1 text-xs uppercase tracking-[0.24em] text-textMuted">
-          Fiction Workspace
+        <div className="flex items-center gap-3">
+          <AppLogo className="h-10 w-10 shrink-0" />
+          <div className="min-w-0">
+            <div className="text-lg font-semibold text-text">{APP_NAME}</div>
+            <div className="mt-1 text-xs uppercase tracking-[0.24em] text-textMuted">{APP_TAGLINE}</div>
+          </div>
         </div>
       </div>
 

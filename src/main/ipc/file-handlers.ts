@@ -3,6 +3,9 @@ import type { AppSettings, BibleEntry, Chapter } from '@shared/types'
 import { createBook, updateBook } from '../storage/book-storage'
 import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/bible-storage'
 import { createChapter, getChapter, updateChapter } from '../storage/chapter-storage'
+import { connectGoogleAccount } from '../google/oauth'
+import { syncImportedGoogleDocs } from '../google/import-sync'
+import { exportChapterToSourceGoogleDoc } from '../google/chapter-export'
 import { listRecentSessions, recordWordsWritten } from '../storage/session-storage'
 import { createSeries, updateSeries } from '../storage/series-storage'
 import {
@@ -84,6 +87,7 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
   ipcMain.handle('chapters:update', async (_event, chapter: Chapter) => {
     const storagePath = await requireStoragePath()
     const existing = await getChapter(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
+    const settings = await loadSettings(storagePath)
     const saved = await updateChapter(storagePath, chapter)
     const nextWordCount = chapter.wordCount
     const delta = Math.max(0, nextWordCount - existing.wordCount)
@@ -94,6 +98,15 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       seriesId: chapter.seriesId,
       wordsAdded: delta
     })
+
+    if (settings) {
+      const savedChapter = await getChapter(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
+      try {
+        await exportChapterToSourceGoogleDoc(savedChapter, settings)
+      } catch (error) {
+        console.error('Failed to export chapter to Google Doc', error)
+      }
+    }
 
     return saved
   })
@@ -126,8 +139,32 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     return {
       connected: Boolean(googleAuth?.connected),
       email: googleAuth?.email,
-      clientConfigured: Boolean(googleAuth?.clientId && googleAuth?.clientSecret)
+      clientConfigured: Boolean(googleAuth?.clientId)
     }
+  })
+
+  ipcMain.handle('google:connect', async (_event, input: { clientId: string; clientSecret?: string }) => {
+    const storagePath = await requireStoragePath()
+    const settings = await loadSettings(storagePath)
+    if (!settings) {
+      throw new Error('Settings not found')
+    }
+
+    const googleAuth = await connectGoogleAccount(input)
+    return saveSettings({
+      ...settings,
+      googleAuth
+    })
+  })
+
+  ipcMain.handle('google:sync-imports', async () => {
+    const storagePath = await requireStoragePath()
+    const settings = await loadSettings(storagePath)
+    if (!settings) {
+      throw new Error('Settings not found')
+    }
+
+    return syncImportedGoogleDocs(storagePath, settings)
   })
 
   ipcMain.handle('google:disconnect', async () => {
@@ -145,7 +182,8 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
         accessToken: undefined,
         refreshToken: undefined,
         expiryDate: undefined,
-        email: undefined
+        email: undefined,
+        grantedScopes: undefined
       }
     })
   })

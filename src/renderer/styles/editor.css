@@ -29,6 +29,37 @@
   margin: 1rem 0 1rem 1.5rem;
 }
 
+.ProseMirror .tableWrapper {
+  margin: 1.5rem 0;
+  overflow-x: auto;
+}
+
+.ProseMirror table {
+  border-collapse: collapse;
+  margin: 0 auto;
+  table-layout: auto;
+  width: auto;
+  max-width: 100%;
+}
+
+.ProseMirror td,
+.ProseMirror th {
+  border: 1px solid rgb(var(--color-border));
+  min-width: 140px;
+  padding: 0.85rem 1.15rem;
+  vertical-align: middle;
+}
+
+.ProseMirror td p,
+.ProseMirror th p {
+  margin: 0;
+}
+
+.ProseMirror table tr:first-child:last-child td:first-child:last-child,
+.ProseMirror table tr:first-child:last-child th:first-child:last-child {
+  text-align: center;
+}
+
 .ProseMirror .is-editor-empty:first-child::before {
   color: rgb(var(--color-text-muted));
   content: attr(data-placeholder);

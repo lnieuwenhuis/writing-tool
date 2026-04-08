@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, CheckCircle2, FolderOpen, HardDriveDownload, RefreshCcw } from 'lucide-react'
+import { APP_DESCRIPTION, APP_NAME } from '@shared/app-metadata'
 import { Button, Card, Input } from '../common/ui'
+import { AppLogo } from '../common/AppLogo'
 import { useAppStore } from '@renderer/stores/use-app-store'
 
 export function SetupWizard(): JSX.Element {
@@ -60,16 +62,19 @@ export function SetupWizard(): JSX.Element {
     <div className="flex h-full items-center justify-center bg-bg px-6 py-10">
       <Card className="w-full max-w-3xl p-8">
         <div className="mb-8 flex items-center justify-between text-sm text-textMuted">
-          <div className="font-medium text-text">WritingTool Setup</div>
+          <div className="flex items-center gap-3">
+            <AppLogo className="h-9 w-9" />
+            <div className="font-medium text-text">{APP_NAME} Setup</div>
+          </div>
           <div>{step + 1} / 3</div>
         </div>
 
         {step === 0 ? (
           <div className="space-y-6">
             <div>
-              <h1 className="text-3xl font-semibold text-text">Welcome to WritingTool</h1>
+              <h1 className="text-3xl font-semibold text-text">Welcome to {APP_NAME}</h1>
               <p className="mt-3 max-w-2xl text-base text-textMuted">
-                Let&apos;s get you set up for writing across all your devices.
+                {APP_DESCRIPTION}
               </p>
             </div>
 
@@ -205,7 +210,7 @@ export function SetupWizard(): JSX.Element {
                 Back
               </Button>
               <Button onClick={() => void finishSetup()} disabled={!storagePath || submitting}>
-                {submitting ? 'Creating Workspace...' : 'Launch WritingTool'}
+                {submitting ? 'Creating Workspace...' : `Launch ${APP_NAME}`}
               </Button>
             </div>
           </div>

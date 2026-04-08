@@ -37,10 +37,14 @@ export class DriveClient {
   }
 
   async exportDoc(fileId: string): Promise<string> {
+    return this.exportDocAs(fileId, 'text/plain')
+  }
+
+  async exportDocAs(fileId: string, mimeType: string): Promise<string> {
     const response = await this.drive.files.export(
       {
         fileId,
-        mimeType: 'text/html'
+        mimeType
       },
       {
         responseType: 'arraybuffer'

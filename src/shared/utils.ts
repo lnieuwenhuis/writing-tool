@@ -7,10 +7,7 @@ export function calculateWordCount(content?: JSONContent): number {
     return 0
   }
 
-  return text
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length
+  return text.trim().split(/\s+/).filter(Boolean).length
 }
 
 export function extractText(content?: JSONContent): string {
@@ -43,8 +40,10 @@ export function extractText(content?: JSONContent): string {
   return parts.join(' ')
 }
 
-export function extractSceneDividers(content?: JSONContent): { beatId: string; label: string }[] {
-  const dividers: { beatId: string; label: string }[] = []
+export function extractSceneDividers(
+  content?: JSONContent
+): { beatId: string; label: string; summary?: string; completed?: boolean }[] {
+  const dividers: { beatId: string; label: string; summary?: string; completed?: boolean }[] = []
 
   const walk = (node?: JSONContent): void => {
     if (!node) {
@@ -54,8 +53,15 @@ export function extractSceneDividers(content?: JSONContent): { beatId: string; l
     if (node.type === 'sceneDivider') {
       const beatId = typeof node.attrs?.beatId === 'string' ? node.attrs.beatId : ''
       const label = typeof node.attrs?.label === 'string' ? node.attrs.label : 'Scene'
+      const summary = typeof node.attrs?.summary === 'string' ? node.attrs.summary : undefined
+      const completed =
+        node.attrs?.completed === true ||
+        node.attrs?.completed === false ||
+        node.attrs?.completed === 'true'
+          ? node.attrs?.completed === true || node.attrs?.completed === 'true'
+          : undefined
       if (beatId) {
-        dividers.push({ beatId, label })
+        dividers.push({ beatId, label, summary, completed })
       }
     }
 
@@ -77,9 +83,9 @@ export function reconcileSceneBeatsWithContent(
     const existing = existingById.get(divider.beatId)
     return {
       id: divider.beatId,
-      label: divider.label,
-      summary: existing?.summary,
-      completed: existing?.completed ?? false,
+      label: divider.label.trim() || existing?.label || 'Untitled scene',
+      summary: divider.summary ?? existing?.summary,
+      completed: divider.completed ?? existing?.completed ?? false,
       sceneDividerNodeId: divider.beatId
     }
   })

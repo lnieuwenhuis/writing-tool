@@ -7,11 +7,16 @@ import { getBook, updateBook } from './book-storage'
 import { getChapterFilePath, getChaptersDir } from './path-utils'
 
 export async function listChapterSummaries(storagePath: string, seriesId: string, bookId: string): Promise<ChapterSummary[]> {
+  const chapters = await listChapters(storagePath, seriesId, bookId)
+  return chapters.sort((left, right) => left.sortOrder - right.sortOrder).map(toChapterSummary)
+}
+
+export async function listChapters(storagePath: string, seriesId: string, bookId: string): Promise<Chapter[]> {
   const chapterFiles = await listJsonFiles(getChaptersDir(storagePath, seriesId, bookId))
   const chapters = await Promise.all(
     chapterFiles.map(async (chapterFile) => {
       try {
-        return await readJson<Chapter>(chapterFile)
+        return normalizeChapter(await readJson<Chapter>(chapterFile))
       } catch {
         return undefined
       }
@@ -21,7 +26,6 @@ export async function listChapterSummaries(storagePath: string, seriesId: string
   return chapters
     .filter((entry): entry is Chapter => Boolean(entry))
     .sort((left, right) => left.sortOrder - right.sortOrder)
-    .map(toChapterSummary)
 }
 
 export async function getChapter(

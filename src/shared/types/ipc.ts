@@ -38,6 +38,12 @@ export interface GoogleStatus {
   clientConfigured: boolean
 }
 
+export interface GoogleImportSummary {
+  chaptersImported: number
+  bibleEntriesUpserted: number
+  bibleEntriesRemoved: number
+}
+
 export interface RendererApi {
   workspace: {
     bootstrap(): Promise<BootstrapPayload>
@@ -71,6 +77,8 @@ export interface RendererApi {
   }
   google: {
     status(): Promise<GoogleStatus>
+    connect(input: { clientId: string; clientSecret?: string }): Promise<AppSettings>
+    syncImports(): Promise<GoogleImportSummary>
     disconnect(): Promise<AppSettings>
   }
 }

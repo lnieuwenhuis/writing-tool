@@ -8,6 +8,7 @@ export interface GoogleAuthState {
   accessToken?: string
   refreshToken?: string
   expiryDate?: number
+  grantedScopes?: string[]
 }
 
 export interface AppSettings {

@@ -1,41 +1,50 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
-import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import CharacterCount from '@tiptap/extension-character-count'
-import Typography from '@tiptap/extension-typography'
 import { nanoid } from 'nanoid'
-import { Bold, Heading1, Heading2, Heading3, Italic, List, ListOrdered, Quote, Redo2, Undo2 } from 'lucide-react'
-import { EMPTY_DOC, type SceneBeat } from '@shared/types'
+import {
+  Bold,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  List,
+  ListOrdered,
+  Quote,
+  Redo2,
+  Undo2
+} from 'lucide-react'
+import { EMPTY_DOC, reconcileSceneBeatsWithContent, type SceneBeat } from '@shared/types'
+import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
 import { formatDateLabel } from '@shared/utils'
 import { Button, EmptyState, Input, Select } from '../common/ui'
 import { useAppStore, getChapterStatusLabel } from '@renderer/stores/use-app-store'
-import { SceneDivider } from './extensions/SceneDivider'
 import { cn } from '@renderer/lib/cn'
 
 export function ChapterEditor(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
+  const isChapterDirty = useAppStore((state) => state.isChapterDirty)
   const recentSessions = useAppStore((state) => state.recentSessions)
   const settings = useAppStore((state) => state.settings)
   const saveState = useAppStore((state) => state.saveState)
   const saveError = useAppStore((state) => state.saveError)
   const updateCurrentChapter = useAppStore((state) => state.updateCurrentChapter)
   const saveCurrentChapter = useAppStore((state) => state.saveCurrentChapter)
+  const chapterContentKey = useMemo(
+    () => JSON.stringify(currentChapter?.content ?? EMPTY_DOC),
+    [currentChapter?.content]
+  )
 
   const editor = useEditor({
     content: currentChapter?.content ?? EMPTY_DOC,
     extensions: [
-      StarterKit.configure({
-        heading: {
-          levels: [1, 2, 3]
-        }
-      }),
+      ...createRichTextBaseExtensions(),
       Placeholder.configure({
-        placeholder: 'Write your prose here. Scene dividers stay visible while you draft.'
+        placeholder:
+          'Write your prose here. Add a scene beat when you want a planning card before the next scene.'
       }),
-      CharacterCount,
-      Typography,
-      SceneDivider
+      CharacterCount
     ],
     editorProps: {
       attributes: {
@@ -43,18 +52,28 @@ export function ChapterEditor(): JSX.Element {
       }
     },
     onUpdate: ({ editor: nextEditor }) => {
+      const content = nextEditor.getJSON()
+
       updateCurrentChapter((chapter) => ({
         ...chapter,
-        content: nextEditor.getJSON()
+        content,
+        sceneBeats: reconcileSceneBeatsWithContent(chapter.sceneBeats, content)
       }))
     }
   })
 
   useEffect(() => {
-    if (editor && currentChapter) {
-      editor.commands.setContent(currentChapter.content ?? EMPTY_DOC, false)
+    if (!editor || !currentChapter || isChapterDirty) {
+      return
     }
-  }, [currentChapter?.id, editor])
+
+    const nextContent = currentChapter.content ?? EMPTY_DOC
+    if (JSON.stringify(editor.getJSON()) === JSON.stringify(nextContent)) {
+      return
+    }
+
+    editor.commands.setContent(nextContent, false)
+  }, [chapterContentKey, currentChapter?.id, editor, isChapterDirty])
 
   useEffect(() => {
     if (!currentChapter || !settings) {
@@ -84,6 +103,9 @@ export function ChapterEditor(): JSX.Element {
     () => currentChapter?.sceneBeats.filter((beat) => beat.completed).length ?? 0,
     [currentChapter?.sceneBeats]
   )
+  const beatProgressLabel = currentChapter?.sceneBeats.length
+    ? `${beatSummary}/${currentChapter.sceneBeats.length} beats complete`
+    : 'No scene beats yet'
 
   if (!currentChapter) {
     return (
@@ -111,7 +133,7 @@ export function ChapterEditor(): JSX.Element {
             <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-textMuted">
               <span>{currentChapter.wordCount} words</span>
               <span>{todayWords} today</span>
-              <span>{beatSummary}/{currentChapter.sceneBeats.length} beats complete</span>
+              <span>{beatProgressLabel}</span>
             </div>
           </div>
 
@@ -130,38 +152,35 @@ export function ChapterEditor(): JSX.Element {
             <div className="min-w-[120px] text-right text-sm text-textMuted">
               {saveState === 'saving' ? 'Saving...' : null}
               {saveState === 'saved' ? 'Saved' : null}
-              {saveState === 'error' ? saveError ?? 'Save failed' : null}
+              {saveState === 'error' ? (saveError ?? 'Save failed') : null}
             </div>
           </div>
         </div>
       </div>
 
       <div className="border-b border-border bg-panelAlt px-6 py-3">
-        <SceneBeatBar
+        <SceneBeatPlanner
           beats={currentChapter.sceneBeats}
+          canAddBeat={Boolean(editor)}
           onAddBeat={() => {
             const beatId = nanoid(10)
             const label = `Scene ${currentChapter.sceneBeats.length + 1}`
-            updateCurrentChapter((chapter) => ({
-              ...chapter,
-              sceneBeats: [...chapter.sceneBeats, createBeat(beatId, label)]
-            }))
             editor
               ?.chain()
               .focus()
               .insertContent([
-                { type: 'sceneDivider', attrs: { beatId, label } },
+                {
+                  type: 'sceneDivider',
+                  attrs: {
+                    beatId,
+                    label,
+                    summary: '',
+                    completed: false
+                  }
+                },
                 { type: 'paragraph' }
               ])
               .run()
-          }}
-          onToggleBeat={(beatId) => {
-            updateCurrentChapter((chapter) => ({
-              ...chapter,
-              sceneBeats: chapter.sceneBeats.map((beat) =>
-                beat.id === beatId ? { ...beat, completed: !beat.completed } : beat
-              )
-            }))
           }}
           onJumpToBeat={(beatId) => {
             const target = document.querySelector(`[data-scene-divider-id="${beatId}"]`)
@@ -175,7 +194,12 @@ export function ChapterEditor(): JSX.Element {
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto bg-bg">
-        <div className={cn('mx-auto w-full', settings?.focusModeEnabled ? 'max-w-[700px]' : 'max-w-5xl')}>
+        <div
+          className={cn(
+            'mx-auto w-full',
+            settings?.focusModeEnabled ? 'max-w-[700px]' : 'max-w-5xl'
+          )}
+        >
           <EditorContent editor={editor} />
         </div>
       </div>
@@ -200,43 +224,71 @@ export function ChapterEditor(): JSX.Element {
   )
 }
 
-function SceneBeatBar({
+function SceneBeatPlanner({
   beats,
+  canAddBeat,
   onAddBeat,
-  onToggleBeat,
   onJumpToBeat
 }: {
   beats: SceneBeat[]
+  canAddBeat: boolean
   onAddBeat: () => void
-  onToggleBeat: (beatId: string) => void
   onJumpToBeat: (beatId: string) => void
 }): JSX.Element {
   return (
-    <div className="flex items-center gap-3 overflow-x-auto">
-      {beats.map((beat) => (
-        <div
-          key={beat.id}
-          className={cn(
-            'flex items-center gap-2 rounded-full border px-3 py-2 text-sm',
-            beat.completed ? 'border-success/30 bg-success/10 text-success' : 'border-border bg-panel text-text'
-          )}
-        >
-          <button
-            type="button"
-            className={cn(
-              'h-4 w-4 rounded-full border',
-              beat.completed ? 'border-success bg-success' : 'border-border'
-            )}
-            onClick={() => onToggleBeat(beat.id)}
-          />
-          <button type="button" className="whitespace-nowrap" onClick={() => onJumpToBeat(beat.id)}>
-            {beat.label}
-          </button>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-medium text-text">Scene beats</div>
+          <p className="mt-1 text-sm text-textMuted">
+            Add a beat where a new scene starts. Write the plan inside the purple card, then draft
+            the scene directly underneath it.
+          </p>
         </div>
-      ))}
-      <Button variant="secondary" onClick={onAddBeat}>
-        Add Beat
-      </Button>
+        <Button variant="secondary" onClick={onAddBeat} disabled={!canAddBeat}>
+          Add Beat
+        </Button>
+      </div>
+
+      {beats.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-border bg-panel px-4 py-3 text-sm text-textMuted">
+          No scene beats yet. Place the cursor where a scene should begin, then add a beat to drop
+          in a planning card.
+        </div>
+      ) : (
+        <div className="flex gap-3 overflow-x-auto pb-1">
+          {beats.map((beat, index) => (
+            <button
+              key={beat.id}
+              type="button"
+              className={cn(
+                'min-w-[220px] rounded-2xl border px-4 py-3 text-left transition',
+                beat.completed
+                  ? 'border-success/30 bg-success/10 text-text'
+                  : 'border-border bg-panel hover:border-accent/40 hover:bg-white/60'
+              )}
+              onClick={() => onJumpToBeat(beat.id)}
+            >
+              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-textMuted">
+                <span
+                  className={cn(
+                    'h-2 w-2 rounded-full',
+                    beat.completed ? 'bg-success' : 'bg-accent'
+                  )}
+                />
+                {beat.completed ? 'Complete' : 'In progress'}
+              </div>
+              <div className="mt-2 text-sm font-medium text-text">
+                {beat.label.trim() || `Scene ${index + 1}`}
+              </div>
+              <div className="mt-1 text-sm text-textMuted">
+                {beat.summary?.trim() ||
+                  'Open the purple card to write the beat, then draft the prose below it.'}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -248,6 +300,41 @@ function Toolbar({
   editor: ReturnType<typeof useEditor>
   onSave: () => void
 }): JSX.Element {
+  const [selectionVersion, setSelectionVersion] = useState(0)
+
+  useEffect(() => {
+    if (!editor) {
+      return
+    }
+
+    const notify = (): void => setSelectionVersion((value) => value + 1)
+    editor.on('selectionUpdate', notify)
+    editor.on('transaction', notify)
+
+    return () => {
+      editor.off('selectionUpdate', notify)
+      editor.off('transaction', notify)
+    }
+  }, [editor])
+
+  void selectionVersion
+
+  const tableActive = editor?.isActive('table') ?? false
+  const currentCellAttributes = editor?.isActive('tableHeader')
+    ? editor.getAttributes('tableHeader')
+    : editor?.getAttributes('tableCell')
+  const currentCellStyle =
+    typeof currentCellAttributes?.style === 'string' ? currentCellAttributes.style : undefined
+  const currentFillColor = normalizeColorForInput(
+    extractStyleProperty(currentCellStyle, 'background-color'),
+    '#d9fbff'
+  )
+  const currentBorderColor = normalizeColorForInput(
+    extractStyleProperty(currentCellStyle, 'border-color'),
+    '#000000'
+  )
+  const currentTextAlign = extractStyleProperty(currentCellStyle, 'text-align') ?? 'left'
+
   return (
     <div className="flex flex-wrap items-center gap-2">
       <ToolbarButton
@@ -298,6 +385,136 @@ function Toolbar({
         onClick={() => editor?.chain().focus().toggleBlockquote().run()}
         icon={<Quote className="h-4 w-4" />}
       />
+      <Button
+        variant="secondary"
+        type="button"
+        onClick={() =>
+          editor?.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: false }).run()
+        }
+      >
+        Table
+      </Button>
+      <Button variant="secondary" type="button" onClick={() => insertSystemBox(editor)}>
+        System Box
+      </Button>
+      {tableActive ? (
+        <>
+          <div className="mx-1 h-8 w-px bg-border" />
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().addRowBefore().run()}
+          >
+            + Row Above
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().addRowAfter().run()}
+          >
+            + Row Below
+          </Button>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => editor?.chain().focus().deleteRow().run()}
+          >
+            Delete Row
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().addColumnBefore().run()}
+          >
+            + Col Left
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().addColumnAfter().run()}
+          >
+            + Col Right
+          </Button>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => editor?.chain().focus().deleteColumn().run()}
+          >
+            Delete Col
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().mergeOrSplit().run()}
+          >
+            Merge/Split
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().toggleHeaderRow().run()}
+          >
+            Header Row
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={() => editor?.chain().focus().toggleHeaderColumn().run()}
+          >
+            Header Col
+          </Button>
+          <label className="flex items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-sm text-textMuted">
+            Fill
+            <input
+              type="color"
+              value={currentFillColor}
+              className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
+              onChange={(event) =>
+                setCurrentCellStyle(editor, 'background-color', event.target.value)
+              }
+            />
+          </label>
+          <label className="flex items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-sm text-textMuted">
+            Border
+            <input
+              type="color"
+              value={currentBorderColor}
+              className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
+              onChange={(event) => setCurrentCellStyle(editor, 'border-color', event.target.value)}
+            />
+          </label>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => setCurrentCellStyle(editor, 'background-color', undefined)}
+          >
+            Clear Fill
+          </Button>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => setCurrentCellStyle(editor, 'border-color', undefined)}
+          >
+            Clear Border
+          </Button>
+          <Select
+            value={currentTextAlign}
+            className="w-auto min-w-[112px]"
+            onChange={(event) => setCurrentCellStyle(editor, 'text-align', event.target.value)}
+          >
+            <option value="left">Align Left</option>
+            <option value="center">Align Center</option>
+            <option value="right">Align Right</option>
+          </Select>
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={() => editor?.chain().focus().deleteTable().run()}
+          >
+            Delete Table
+          </Button>
+        </>
+      ) : null}
       <ToolbarButton
         label="Undo"
         active={false}
@@ -335,7 +552,9 @@ function ToolbarButton({
       type="button"
       className={cn(
         'rounded-xl border px-3 py-2 text-sm transition',
-        active ? 'border-accent bg-accentMuted/50 text-accent' : 'border-border bg-panel text-textMuted'
+        active
+          ? 'border-accent bg-accentMuted/50 text-accent'
+          : 'border-border bg-panel text-textMuted'
       )}
       onClick={onClick}
       title={label}
@@ -345,16 +564,166 @@ function ToolbarButton({
   )
 }
 
-function createBeat(id: string, label: string): SceneBeat {
-  return {
-    id,
-    label,
-    completed: false,
-    sceneDividerNodeId: id
-  }
-}
-
 function localDate(): string {
   const date = new Date()
   return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, '0')}-${`${date.getDate()}`.padStart(2, '0')}`
+}
+
+function insertSystemBox(editor: ReturnType<typeof useEditor>): void {
+  editor
+    ?.chain()
+    .focus()
+    .insertContent([
+      {
+        type: 'table',
+        attrs: {
+          style: 'margin-left: auto; margin-right: auto; width: 360px;'
+        },
+        content: [
+          {
+            type: 'tableRow',
+            content: [
+              {
+                type: 'tableCell',
+                attrs: {
+                  style:
+                    'background-color: rgb(217, 251, 255); text-align: center; border: 1px solid rgb(0, 0, 0); font-weight: 700; width: 360px;'
+                },
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'System Notification',
+                        marks: [{ type: 'bold' }]
+                      }
+                    ]
+                  },
+                  {
+                    type: 'paragraph',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'Write the system message here.',
+                        marks: [{ type: 'bold' }]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        type: 'paragraph'
+      }
+    ])
+    .run()
+}
+
+function setCurrentCellStyle(
+  editor: ReturnType<typeof useEditor>,
+  property: string,
+  value: string | undefined
+): void {
+  if (!editor) {
+    return
+  }
+
+  const cellType = editor.isActive('tableHeader') ? 'tableHeader' : 'tableCell'
+  const currentAttributes = editor.getAttributes(cellType)
+  const nextStyle = updateStyleProperty(
+    typeof currentAttributes.style === 'string' ? currentAttributes.style : undefined,
+    property,
+    value
+  )
+
+  editor
+    .chain()
+    .focus()
+    .setCellAttribute('style', nextStyle || null)
+    .run()
+}
+
+function extractStyleProperty(style: string | undefined, property: string): string | undefined {
+  if (!style) {
+    return undefined
+  }
+
+  const normalizedProperty = property.trim().toLowerCase()
+  for (const declaration of style.split(';')) {
+    const [rawName, ...rawValueParts] = declaration.split(':')
+    if (!rawName || rawValueParts.length === 0) {
+      continue
+    }
+
+    if (rawName.trim().toLowerCase() === normalizedProperty) {
+      return rawValueParts.join(':').trim()
+    }
+  }
+
+  return undefined
+}
+
+function updateStyleProperty(
+  style: string | undefined,
+  property: string,
+  value: string | undefined
+): string | undefined {
+  const nextProperties = new Map<string, string>()
+
+  for (const declaration of style?.split(';') ?? []) {
+    const [rawName, ...rawValueParts] = declaration.split(':')
+    if (!rawName || rawValueParts.length === 0) {
+      continue
+    }
+
+    const name = rawName.trim().toLowerCase()
+    const currentValue = rawValueParts.join(':').trim()
+    if (name && currentValue) {
+      nextProperties.set(name, currentValue)
+    }
+  }
+
+  const normalizedProperty = property.trim().toLowerCase()
+  if (value && value.trim()) {
+    nextProperties.set(normalizedProperty, value.trim())
+  } else {
+    nextProperties.delete(normalizedProperty)
+  }
+
+  const serialized = Array.from(nextProperties.entries())
+    .map(([name, currentValue]) => `${name}: ${currentValue}`)
+    .join('; ')
+
+  return serialized || undefined
+}
+
+function normalizeColorForInput(value: string | undefined, fallback: string): string {
+  if (!value) {
+    return fallback
+  }
+
+  const hexMatch = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)
+  if (hexMatch) {
+    const normalized = hexMatch[1]
+    return normalized.length === 3
+      ? `#${normalized
+          .split('')
+          .map((char) => `${char}${char}`)
+          .join('')}`.toLowerCase()
+      : `#${normalized.toLowerCase()}`
+  }
+
+  const rgbMatch = value.trim().match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i)
+  if (rgbMatch) {
+    return `#${rgbMatch
+      .slice(1)
+      .map((component) => Number(component).toString(16).padStart(2, '0'))
+      .join('')}`
+  }
+
+  return fallback
 }

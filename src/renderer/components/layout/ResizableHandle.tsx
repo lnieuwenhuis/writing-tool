@@ -1,13 +1,18 @@
 import { useRef } from 'react'
+import { cn } from '@renderer/lib/cn'
 
 export function ResizableHandle({
   initialWidth,
   side,
+  className,
+  style,
   onChange,
   onCommit
 }: {
   initialWidth: number
   side: 'left' | 'right'
+  className?: string
+  style?: React.CSSProperties
   onChange: (width: number) => void
   onCommit: (width: number) => void
 }): JSX.Element {
@@ -15,7 +20,8 @@ export function ResizableHandle({
 
   return (
     <div
-      className="drag-handle"
+      className={cn('drag-handle', className)}
+      style={style}
       onMouseDown={(event) => {
         event.preventDefault()
         const startX = event.clientX

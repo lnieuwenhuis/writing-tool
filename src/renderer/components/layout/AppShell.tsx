@@ -28,10 +28,10 @@ export function AppShell(): JSX.Element {
     }
 
     if (settings?.showRightPanel) {
-      return `${sidebarWidth}px 6px minmax(0, 1fr) 6px ${rightPanelWidth}px`
+      return `${sidebarWidth}px minmax(0, 1fr) ${rightPanelWidth}px`
     }
 
-    return `${sidebarWidth}px 6px minmax(0, 1fr)`
+    return `${sidebarWidth}px minmax(0, 1fr)`
   }, [rightPanelWidth, settings?.focusModeEnabled, settings?.showRightPanel, sidebarWidth])
 
   if (!settings) {
@@ -42,14 +42,6 @@ export function AppShell(): JSX.Element {
     <div className="relative h-full">
       <div className="app-grid" style={{ gridTemplateColumns }}>
         {!settings.focusModeEnabled ? <LeftSidebar /> : null}
-        {!settings.focusModeEnabled ? (
-          <ResizableHandle
-            initialWidth={sidebarWidth}
-            side="left"
-            onChange={(width) => setSidebarWidth(clamp(width, 250, 480))}
-            onCommit={(width) => void updateSettings({ leftSidebarWidthPx: clamp(width, 250, 480) })}
-          />
-        ) : null}
 
         <main className="flex min-h-0 flex-col bg-bg">
           {centerView.type === 'dashboard' ? <DashboardView /> : null}
@@ -58,16 +50,30 @@ export function AppShell(): JSX.Element {
           {centerView.type === 'settings' ? <SettingsView /> : null}
         </main>
 
-        {!settings.focusModeEnabled && settings.showRightPanel ? (
-          <ResizableHandle
-            initialWidth={rightPanelWidth}
-            side="right"
-            onChange={(width) => setRightPanelWidth(clamp(width, 300, 520))}
-            onCommit={(width) => void updateSettings({ rightPanelWidthPx: clamp(width, 300, 520) })}
-          />
-        ) : null}
         {!settings.focusModeEnabled && settings.showRightPanel ? <BiblePanel /> : null}
       </div>
+
+      {!settings.focusModeEnabled ? (
+        <ResizableHandle
+          initialWidth={sidebarWidth}
+          side="left"
+          className="left-0"
+          style={{ transform: `translateX(${sidebarWidth - 3}px)` }}
+          onChange={(width) => setSidebarWidth(clamp(width, 250, 480))}
+          onCommit={(width) => void updateSettings({ leftSidebarWidthPx: clamp(width, 250, 480) })}
+        />
+      ) : null}
+
+      {!settings.focusModeEnabled && settings.showRightPanel ? (
+        <ResizableHandle
+          initialWidth={rightPanelWidth}
+          side="right"
+          className="right-0"
+          style={{ transform: `translateX(-${rightPanelWidth - 3}px)` }}
+          onChange={(width) => setRightPanelWidth(clamp(width, 300, 520))}
+          onCommit={(width) => void updateSettings({ rightPanelWidthPx: clamp(width, 300, 520) })}
+        />
+      ) : null}
 
       {settings.focusModeEnabled && currentChapter ? (
         <div className="pointer-events-none absolute bottom-6 right-6 rounded-full border border-border bg-panel px-4 py-2 text-sm text-textMuted shadow-panel">

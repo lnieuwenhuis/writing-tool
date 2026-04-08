@@ -4,36 +4,59 @@ import { google } from 'googleapis'
 import type { GoogleAuthState } from '@shared/types'
 
 const REDIRECT_URI = 'http://127.0.0.1:34567/oauth2callback'
+const GOOGLE_AUTH_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/documents',
+  'https://www.googleapis.com/auth/userinfo.email'
+] as const
 
-export function buildOAuthClient(clientId: string, clientSecret: string) {
-  return new google.auth.OAuth2(clientId, clientSecret, REDIRECT_URI)
+export function buildOAuthClient(clientId: string, clientSecret?: string) {
+  return new google.auth.OAuth2(clientId, clientSecret ?? '', REDIRECT_URI)
+}
+
+export function buildConnectedOAuthClient(authState: GoogleAuthState) {
+  if (!authState.clientId) {
+    throw new Error('Google OAuth client is not configured')
+  }
+
+  const oauthClient = buildOAuthClient(authState.clientId, authState.clientSecret)
+  oauthClient.setCredentials({
+    access_token: authState.accessToken,
+    refresh_token: authState.refreshToken,
+    expiry_date: authState.expiryDate
+  })
+  return oauthClient
 }
 
 export async function connectGoogleAccount(input: {
   clientId: string
-  clientSecret: string
+  clientSecret?: string
 }): Promise<GoogleAuthState> {
   const oauthClient = buildOAuthClient(input.clientId, input.clientSecret)
   const authUrl = oauthClient.generateAuthUrl({
     access_type: 'offline',
-    scope: [
-      'https://www.googleapis.com/auth/drive.readonly',
-      'https://www.googleapis.com/auth/drive.file'
-    ],
+    scope: [...GOOGLE_AUTH_SCOPES],
     prompt: 'consent'
   })
 
   const code = await waitForOAuthCode(authUrl)
   const tokenResponse = await oauthClient.getToken(code)
   oauthClient.setCredentials(tokenResponse.tokens)
+  const oauth2 = google.oauth2({
+    version: 'v2',
+    auth: oauthClient
+  })
+  const userInfo = await oauth2.userinfo.get()
 
   return {
     connected: true,
+    email: userInfo.data.email ?? undefined,
     clientId: input.clientId,
-    clientSecret: input.clientSecret,
+    clientSecret: input.clientSecret || undefined,
     accessToken: tokenResponse.tokens.access_token ?? undefined,
     refreshToken: tokenResponse.tokens.refresh_token ?? undefined,
-    expiryDate: tokenResponse.tokens.expiry_date ?? undefined
+    expiryDate: tokenResponse.tokens.expiry_date ?? undefined,
+    grantedScopes: tokenResponse.tokens.scope?.split(' ').filter(Boolean) ?? [...GOOGLE_AUTH_SCOPES]
   }
 }
 

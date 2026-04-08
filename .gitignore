@@ -1,6 +1,9 @@
 node_modules
 dist
 out
+.electron-dev-dist
 .DS_Store
 .eslintcache
 *.log*
+/index.js
+/index-*.js

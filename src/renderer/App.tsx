@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { APP_NAME } from '@shared/app-metadata'
 import { AppShell } from './components/layout/AppShell'
 import { SetupWizard } from './components/setup/SetupWizard'
 import { useAppStore } from './stores/use-app-store'
@@ -42,6 +43,36 @@ function App(): JSX.Element {
     root.classList.toggle('dark', settings.theme === 'dark')
     return undefined
   }, [settings])
+
+  useEffect(() => {
+    if (!setupCompleted || !settings) {
+      return
+    }
+
+    const syncWorkspace = (): void => {
+      const state = useAppStore.getState()
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+
+      if (state.bootstrapping || state.loadingWorkspace || state.isChapterDirty || state.saveState === 'saving') {
+        return
+      }
+
+      void state.loadWorkspace()
+    }
+
+    const intervalMs = Math.max(2000, settings.autoSaveIntervalMs)
+    const intervalId = window.setInterval(syncWorkspace, intervalMs)
+    window.addEventListener('focus', syncWorkspace)
+    document.addEventListener('visibilitychange', syncWorkspace)
+
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener('focus', syncWorkspace)
+      document.removeEventListener('visibilitychange', syncWorkspace)
+    }
+  }, [settings?.autoSaveIntervalMs, setupCompleted])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -122,7 +153,7 @@ function App(): JSX.Element {
     return (
       <div className="flex h-full items-center justify-center bg-bg">
         <div className="rounded-2xl border border-border bg-panel px-6 py-5 text-sm text-textMuted shadow-panel">
-          Loading WritingTool...
+          Loading {APP_NAME}...
         </div>
       </div>
     )
