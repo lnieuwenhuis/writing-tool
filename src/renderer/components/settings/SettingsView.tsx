@@ -8,19 +8,28 @@ export function SettingsView(): JSX.Element {
   const loadWorkspace = useAppStore((state) => state.loadWorkspace)
   const rerunSetup = useAppStore((state) => state.rerunSetup)
   const [draft, setDraft] = useState(settings)
+  const [hasLocalEdits, setHasLocalEdits] = useState(false)
   const [googleBusy, setGoogleBusy] = useState<'connect' | 'sync' | 'disconnect' | null>(null)
   const [googleFeedback, setGoogleFeedback] = useState<string>()
   const [googleError, setGoogleError] = useState<string>()
 
   useEffect(() => {
+    if (hasLocalEdits) {
+      return
+    }
+
     setDraft(settings)
-  }, [settings])
+  }, [hasLocalEdits, settings])
 
   if (!settings || !draft) {
     return <div className="h-full bg-bg" />
   }
 
   const googleAuth = draft.googleAuth ?? { connected: false }
+  const updateDraft = (nextDraft: typeof draft): void => {
+    setDraft(nextDraft)
+    setHasLocalEdits(true)
+  }
 
   const handleGoogleConnect = async (): Promise<void> => {
     if (typeof window.api.google.connect !== 'function') {
@@ -45,6 +54,7 @@ export function SettingsView(): JSX.Element {
         clientSecret: googleAuth.clientSecret?.trim() || undefined
       })
       setDraft(connectedSettings)
+      setHasLocalEdits(false)
 
       const summary = await window.api.google.syncImports()
       await loadWorkspace()
@@ -98,6 +108,7 @@ export function SettingsView(): JSX.Element {
     try {
       const disconnectedSettings = await window.api.google.disconnect()
       setDraft(disconnectedSettings)
+      setHasLocalEdits(false)
       await loadWorkspace()
       setGoogleFeedback('Disconnected Google account. Imported content already stored locally remains available.')
     } catch (error) {
@@ -119,7 +130,9 @@ export function SettingsView(): JSX.Element {
               <Field label="Theme">
                 <Select
                   value={draft.theme}
-                  onChange={(event) => setDraft({ ...draft, theme: event.target.value as typeof draft.theme })}
+                  onChange={(event) =>
+                    updateDraft({ ...draft, theme: event.target.value as typeof draft.theme })
+                  }
                 >
                   <option value="system">System</option>
                   <option value="light">Light</option>
@@ -132,20 +145,22 @@ export function SettingsView(): JSX.Element {
                   min={14}
                   max={28}
                   value={draft.fontSize}
-                  onChange={(event) => setDraft({ ...draft, fontSize: Number(event.target.value) || 18 })}
+                  onChange={(event) =>
+                    updateDraft({ ...draft, fontSize: Number(event.target.value) || 18 })
+                  }
                 />
               </Field>
               <Field label="Font Family">
                 <Input
                   value={draft.fontFamily}
-                  onChange={(event) => setDraft({ ...draft, fontFamily: event.target.value })}
+                  onChange={(event) => updateDraft({ ...draft, fontFamily: event.target.value })}
                 />
               </Field>
               <Field label="Focus Mode Default">
                 <Select
                   value={draft.focusModeEnabled ? 'on' : 'off'}
                   onChange={(event) =>
-                    setDraft({ ...draft, focusModeEnabled: event.target.value === 'on' })
+                    updateDraft({ ...draft, focusModeEnabled: event.target.value === 'on' })
                   }
                 >
                   <option value="off">Off</option>
@@ -162,7 +177,7 @@ export function SettingsView(): JSX.Element {
                 <Select
                   value={String(draft.autoSaveIntervalMs)}
                   onChange={(event) =>
-                    setDraft({ ...draft, autoSaveIntervalMs: Number(event.target.value) || 3000 })
+                    updateDraft({ ...draft, autoSaveIntervalMs: Number(event.target.value) || 3000 })
                   }
                 >
                   <option value="2000">2000</option>
@@ -177,7 +192,7 @@ export function SettingsView(): JSX.Element {
                   step={100}
                   value={draft.dailyWordCountGoal}
                   onChange={(event) =>
-                    setDraft({ ...draft, dailyWordCountGoal: Number(event.target.value) || 1000 })
+                    updateDraft({ ...draft, dailyWordCountGoal: Number(event.target.value) || 1000 })
                   }
                 />
               </Field>
@@ -185,7 +200,7 @@ export function SettingsView(): JSX.Element {
                 <Select
                   value={draft.showRightPanel ? 'yes' : 'no'}
                   onChange={(event) =>
-                    setDraft({ ...draft, showRightPanel: event.target.value === 'yes' })
+                    updateDraft({ ...draft, showRightPanel: event.target.value === 'yes' })
                   }
                 >
                   <option value="yes">Yes</option>
@@ -222,7 +237,7 @@ export function SettingsView(): JSX.Element {
                 <Input
                   value={googleAuth.clientId ?? ''}
                   onChange={(event) =>
-                    setDraft({
+                    updateDraft({
                       ...draft,
                       googleAuth: {
                         ...googleAuth,
@@ -238,7 +253,7 @@ export function SettingsView(): JSX.Element {
                   type="password"
                   value={googleAuth.clientSecret ?? ''}
                   onChange={(event) =>
-                    setDraft({
+                    updateDraft({
                       ...draft,
                       googleAuth: {
                         ...googleAuth,
@@ -290,10 +305,26 @@ export function SettingsView(): JSX.Element {
         </div>
 
         <div className="flex justify-end gap-3">
-          <Button variant="ghost" onClick={() => setDraft(settings)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setDraft(settings)
+              setHasLocalEdits(false)
+            }}
+          >
             Reset
           </Button>
-          <Button onClick={() => void updateSettings(draft)}>Save Settings</Button>
+          <Button
+            onClick={() =>
+              void (async () => {
+                const savedSettings = await updateSettings(draft)
+                void savedSettings
+                setHasLocalEdits(false)
+              })()
+            }
+          >
+            Save Settings
+          </Button>
         </div>
       </div>
     </div>
