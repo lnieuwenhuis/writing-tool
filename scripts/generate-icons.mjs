@@ -15,6 +15,11 @@ const buildDir = path.join(repoRoot, 'build')
 const buildPngPath = path.join(buildDir, 'icon.png')
 const buildIcnsPath = path.join(buildDir, 'icon.icns')
 const buildIcoPath = path.join(buildDir, 'icon.ico')
+const nsisIconPaths = [
+  path.join(buildDir, 'installerIcon.ico'),
+  path.join(buildDir, 'uninstallerIcon.ico'),
+  path.join(buildDir, 'installerHeaderIcon.ico')
+]
 
 const macIconsetFiles = [
   ['icon_16x16.png', 16],
@@ -61,6 +66,7 @@ async function main() {
 
     const icoBuffer = await pngToIco(icoPngPaths)
     await fs.writeFile(buildIcoPath, icoBuffer)
+    await Promise.all(nsisIconPaths.map((filePath) => fs.writeFile(filePath, icoBuffer)))
   } finally {
     await fs.rm(iconsetParentDir, { recursive: true, force: true })
     await fs.rm(icoDir, { recursive: true, force: true })

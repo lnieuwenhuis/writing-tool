@@ -12,10 +12,13 @@ export const SceneDividerBase = Node.create({
         default: ''
       },
       label: {
-        default: 'Scene'
+        default: ''
       },
       summary: {
         default: ''
+      },
+      status: {
+        default: 'todo'
       },
       completed: {
         default: false
@@ -26,7 +29,7 @@ export const SceneDividerBase = Node.create({
     return [{ tag: 'div[data-type="scene-divider"]' }]
   },
   renderHTML({ HTMLAttributes }) {
-    const { beatId, label, summary, completed, ...rest } = HTMLAttributes
+    const { beatId, label, summary, status, completed, ...rest } = HTMLAttributes
 
     return [
       'div',
@@ -35,6 +38,7 @@ export const SceneDividerBase = Node.create({
         'data-scene-divider-id': beatId,
         'data-scene-divider-label': label,
         'data-scene-divider-summary': summary,
+        'data-scene-divider-status': status,
         'data-scene-divider-completed': String(completed)
       })
     ]

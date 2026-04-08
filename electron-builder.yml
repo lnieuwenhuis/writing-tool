@@ -14,14 +14,17 @@ asarUnpack:
   - resources/**
 win:
   executableName: WritingTool
-  icon: build/icon.ico
+  icon: icon.ico
 nsis:
   artifactName: ${productName}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
+  installerIcon: installerIcon.ico
+  uninstallerIcon: uninstallerIcon.ico
+  installerHeaderIcon: installerHeaderIcon.ico
 mac:
-  icon: build/icon.icns
+  icon: icon.icns
   entitlementsInherit: build/entitlements.mac.plist
   category: public.app-category.productivity
   hardenedRuntime: false
@@ -35,7 +38,7 @@ mac:
 dmg:
   artifactName: ${productName}-${version}.${ext}
 linux:
-  icon: build/icon.png
+  icon: icon.png
   target:
     - AppImage
   maintainer: larsnieuwenhuis

@@ -22,7 +22,9 @@ const TableRow = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(
 const TableHeader = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(TableHeaderModule, 'TableHeader'))
 const TableCell = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(TableCellModule, 'TableCell'))
 
-export function createRichTextBaseExtensions(): Extensions {
+export function createRichTextBaseExtensions(options?: {
+  sceneDividerExtension?: unknown
+}): Extensions {
   return [
     StarterKit.configure({
       heading: {
@@ -36,7 +38,7 @@ export function createRichTextBaseExtensions(): Extensions {
     TableRow,
     TableHeader,
     TableCell,
-    SceneDividerBase
+    (options?.sceneDividerExtension ?? SceneDividerBase) as Extensions[number]
   ] as Extensions
 }
 

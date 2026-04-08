@@ -26,12 +26,14 @@ export interface Book {
   wordCountGoal?: number
 }
 
+export type SceneBeatStatus = 'todo' | 'wip' | 'done'
+
 export interface SceneBeat {
   id: string
-  label: string
   summary?: string
-  completed: boolean
+  status: SceneBeatStatus
   sceneDividerNodeId?: string
+  label?: string
 }
 
 export interface Chapter {

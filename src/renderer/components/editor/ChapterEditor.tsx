@@ -15,12 +15,20 @@ import {
   Redo2,
   Undo2
 } from 'lucide-react'
-import { EMPTY_DOC, reconcileSceneBeatsWithContent, type SceneBeat } from '@shared/types'
+import {
+  EMPTY_DOC,
+  reconcileSceneBeatsWithContent,
+  type SceneBeat,
+  type SceneBeatStatus
+} from '@shared/types'
 import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
 import { formatDateLabel } from '@shared/utils'
-import { Button, EmptyState, Input, Select } from '../common/ui'
+import { Button, EmptyState, Input, Select, TextArea } from '../common/ui'
 import { useAppStore, getChapterStatusLabel } from '@renderer/stores/use-app-store'
 import { cn } from '@renderer/lib/cn'
+import { SceneDivider } from './extensions/SceneDivider'
+
+type RichTextEditor = ReturnType<typeof useEditor>
 
 export function ChapterEditor(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
@@ -39,7 +47,9 @@ export function ChapterEditor(): JSX.Element {
   const editor = useEditor({
     content: currentChapter?.content ?? EMPTY_DOC,
     extensions: [
-      ...createRichTextBaseExtensions(),
+      ...createRichTextBaseExtensions({
+        sceneDividerExtension: SceneDivider
+      }),
       Placeholder.configure({
         placeholder:
           'Write your prose here. Add a scene beat when you want a planning card before the next scene.'
@@ -100,12 +110,159 @@ export function ChapterEditor(): JSX.Element {
   const recentEntries = recentSessions.slice(0, 5)
 
   const beatSummary = useMemo(
-    () => currentChapter?.sceneBeats.filter((beat) => beat.completed).length ?? 0,
+    () => currentChapter?.sceneBeats.filter((beat) => beat.status === 'done').length ?? 0,
     [currentChapter?.sceneBeats]
   )
   const beatProgressLabel = currentChapter?.sceneBeats.length
-    ? `${beatSummary}/${currentChapter.sceneBeats.length} beats complete`
+    ? `${beatSummary}/${currentChapter.sceneBeats.length} beats done`
     : 'No scene beats yet'
+
+  const persistBeatContent = (sceneBeats: SceneBeat[]): void => {
+    if (!editor) {
+      return
+    }
+
+    const content = editor.getJSON()
+    updateCurrentChapter((chapter) => ({
+      ...chapter,
+      content,
+      sceneBeats: reconcileSceneBeatsWithContent(sceneBeats, content)
+    }))
+  }
+
+  const handleAddBeat = (): void => {
+    if (!editor || !currentChapter) {
+      return
+    }
+
+    const beatId = nanoid(10)
+    const nextBeat: SceneBeat = {
+      id: beatId,
+      summary: '',
+      status: 'todo',
+      sceneDividerNodeId: beatId
+    }
+
+    editor
+      .chain()
+      .focus()
+      .insertContent([
+        {
+          type: 'sceneDivider',
+          attrs: {
+            beatId,
+            summary: '',
+            status: nextBeat.status
+          }
+        },
+        { type: 'paragraph' }
+      ])
+      .run()
+
+    persistBeatContent([...currentChapter.sceneBeats, nextBeat])
+    window.setTimeout(() => {
+      void saveCurrentChapter()
+    }, 0)
+  }
+
+  const handleUpdateBeat = (
+    beatId: string,
+    patch: Partial<Pick<SceneBeat, 'summary' | 'status'>>
+  ): void => {
+    const nodeUpdated = updateSceneDividerAttributes(editor, beatId, patch)
+
+    updateCurrentChapter((chapter) => {
+      const nextBeats = chapter.sceneBeats.map((beat) =>
+        beat.id === beatId
+          ? {
+              ...beat,
+              ...patch
+            }
+          : beat
+      )
+
+      if (!nodeUpdated || !editor) {
+        return {
+          ...chapter,
+          sceneBeats: nextBeats
+        }
+      }
+
+      const content = editor.getJSON()
+      return {
+        ...chapter,
+        content,
+        sceneBeats: reconcileSceneBeatsWithContent(nextBeats, content)
+      }
+    })
+  }
+
+  const handleDeleteBeat = (beatId: string): void => {
+    const nodeDeleted = deleteSceneDividerByBeatId(editor, beatId)
+
+    updateCurrentChapter((chapter) => {
+      const nextBeats = chapter.sceneBeats.filter((beat) => beat.id !== beatId)
+
+      if (!nodeDeleted || !editor) {
+        return {
+          ...chapter,
+          sceneBeats: nextBeats
+        }
+      }
+
+      const content = editor.getJSON()
+      return {
+        ...chapter,
+        content,
+        sceneBeats: reconcileSceneBeatsWithContent(nextBeats, content)
+      }
+    })
+
+    window.setTimeout(() => {
+      void saveCurrentChapter()
+    }, 0)
+  }
+
+  const handlePlaceBeatMarker = (beatId: string): void => {
+    if (!editor || !currentChapter) {
+      return
+    }
+
+    const beat = currentChapter.sceneBeats.find((entry) => entry.id === beatId)
+    if (!beat) {
+      return
+    }
+
+    editor
+      .chain()
+      .focus()
+      .insertContent([
+        {
+          type: 'sceneDivider',
+          attrs: {
+            beatId: beat.id,
+            summary: beat.summary ?? '',
+            status: beat.status
+          }
+        },
+        { type: 'paragraph' }
+      ])
+      .run()
+
+    const nextBeats = currentChapter.sceneBeats.map((entry) =>
+      entry.id === beatId
+        ? {
+            ...entry,
+            sceneDividerNodeId: beatId
+          }
+        : entry
+    )
+
+    persistBeatContent(nextBeats)
+    window.setTimeout(() => {
+      void saveCurrentChapter()
+    }, 0)
+  }
 
   if (!currentChapter) {
     return (
@@ -162,30 +319,14 @@ export function ChapterEditor(): JSX.Element {
         <SceneBeatPlanner
           beats={currentChapter.sceneBeats}
           canAddBeat={Boolean(editor)}
-          onAddBeat={() => {
-            const beatId = nanoid(10)
-            const label = `Scene ${currentChapter.sceneBeats.length + 1}`
-            editor
-              ?.chain()
-              .focus()
-              .insertContent([
-                {
-                  type: 'sceneDivider',
-                  attrs: {
-                    beatId,
-                    label,
-                    summary: '',
-                    completed: false
-                  }
-                },
-                { type: 'paragraph' }
-              ])
-              .run()
-          }}
+          onAddBeat={handleAddBeat}
           onJumpToBeat={(beatId) => {
             const target = document.querySelector(`[data-scene-divider-id="${beatId}"]`)
             target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
           }}
+          onUpdateBeat={handleUpdateBeat}
+          onDeleteBeat={handleDeleteBeat}
+          onPlaceBeatMarker={handlePlaceBeatMarker}
         />
       </div>
 
@@ -206,10 +347,10 @@ export function ChapterEditor(): JSX.Element {
 
       <div className="border-t border-border bg-panelAlt px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-4 text-sm text-textMuted">
-            <span>Session goal: {todayWords} words today</span>
-            <span>Status: {getChapterStatusLabel(currentChapter.status)}</span>
-          </div>
+      <div className="flex flex-wrap items-center gap-4 text-sm text-textMuted">
+        <span>Session goal: {todayWords} words today</span>
+        <span>Status: {getChapterStatusLabel(currentChapter.status)}</span>
+      </div>
 
           <div className="flex flex-wrap gap-2 text-xs text-textMuted">
             {recentEntries.map((entry) => (
@@ -228,13 +369,24 @@ function SceneBeatPlanner({
   beats,
   canAddBeat,
   onAddBeat,
-  onJumpToBeat
+  onJumpToBeat,
+  onUpdateBeat,
+  onDeleteBeat,
+  onPlaceBeatMarker
 }: {
   beats: SceneBeat[]
   canAddBeat: boolean
   onAddBeat: () => void
   onJumpToBeat: (beatId: string) => void
+  onUpdateBeat: (
+    beatId: string,
+    patch: Partial<Pick<SceneBeat, 'summary' | 'status'>>
+  ) => void
+  onDeleteBeat: (beatId: string) => void
+  onPlaceBeatMarker: (beatId: string) => void
 }): JSX.Element {
+  const [editingBeatId, setEditingBeatId] = useState<string | null>(null)
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -258,34 +410,113 @@ function SceneBeatPlanner({
       ) : (
         <div className="flex gap-3 overflow-x-auto pb-1">
           {beats.map((beat, index) => (
-            <button
+            <div
               key={beat.id}
-              type="button"
               className={cn(
-                'min-w-[220px] rounded-2xl border px-4 py-3 text-left transition',
-                beat.completed
-                  ? 'border-success/30 bg-success/10 text-text'
-                  : 'border-border bg-panel hover:border-accent/40 hover:bg-white/60'
+                'min-w-[260px] rounded-2xl border px-4 py-3 text-left transition',
+                getBeatStatusCardClasses(beat.status)
               )}
-              onClick={() => onJumpToBeat(beat.id)}
             >
-              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-textMuted">
-                <span
-                  className={cn(
-                    'h-2 w-2 rounded-full',
-                    beat.completed ? 'bg-success' : 'bg-accent'
-                  )}
-                />
-                {beat.completed ? 'Complete' : 'In progress'}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      'inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.14em]',
+                      getBeatStatusBadgeClasses(beat.status)
+                    )}
+                  >
+                    {getBeatStatusLabel(beat.status)}
+                  </span>
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-textMuted">
+                    Beat {index + 1}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    className="px-2 py-1 text-xs"
+                    onClick={() =>
+                      setEditingBeatId((currentId) => (currentId === beat.id ? null : beat.id))
+                    }
+                  >
+                    {editingBeatId === beat.id ? 'Done' : 'Edit'}
+                  </Button>
+                  {!beat.sceneDividerNodeId ? (
+                    <Button
+                      variant="ghost"
+                      type="button"
+                      className="px-2 py-1 text-xs"
+                      onClick={() => onPlaceBeatMarker(beat.id)}
+                    >
+                      Place Marker
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="ghost"
+                    type="button"
+                    className="px-2 py-1 text-xs text-danger hover:bg-danger/10 hover:text-danger"
+                    onClick={() => onDeleteBeat(beat.id)}
+                  >
+                    Delete
+                  </Button>
+                </div>
               </div>
-              <div className="mt-2 text-sm font-medium text-text">
-                {beat.label.trim() || `Scene ${index + 1}`}
-              </div>
-              <div className="mt-1 text-sm text-textMuted">
-                {beat.summary?.trim() ||
-                  'Open the purple card to write the beat, then draft the prose below it.'}
-              </div>
-            </button>
+
+              {editingBeatId === beat.id ? (
+                <div className="mt-3 space-y-3">
+                  <div className="flex flex-wrap gap-2">
+                    {(['todo', 'wip', 'done'] as SceneBeatStatus[]).map((status) => (
+                      <button
+                        key={status}
+                        type="button"
+                        className={cn(
+                          'rounded-full border px-3 py-1.5 text-xs font-medium transition',
+                          beat.status === status
+                            ? getBeatStatusBadgeClasses(status)
+                            : 'border-border bg-panel text-textMuted hover:border-accent/40 hover:text-text'
+                        )}
+                        onClick={() =>
+                          onUpdateBeat(beat.id, {
+                            status
+                          })
+                        }
+                      >
+                        {getBeatStatusLabel(status)}
+                      </button>
+                    ))}
+                  </div>
+                  <TextArea
+                    rows={3}
+                    value={beat.summary ?? ''}
+                    placeholder="What should this scene accomplish?"
+                    className="resize-none"
+                    onChange={(event) =>
+                      onUpdateBeat(beat.id, {
+                        summary: event.target.value
+                      })
+                    }
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="mt-2 block w-full text-left"
+                  onClick={() => onJumpToBeat(beat.id)}
+                >
+                  <div className="text-sm text-textMuted">
+                    {beat.summary?.trim() ||
+                      'Open the purple card to write the beat, then draft the prose below it.'}
+                  </div>
+                  <div className="mt-2 text-xs uppercase tracking-[0.12em] text-textMuted">
+                    {beat.sceneDividerNodeId
+                      ? 'Marker placed in draft'
+                      : 'Planner only. Place the cursor in the draft, then click Place Marker.'}
+                  </div>
+                </button>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -534,6 +765,109 @@ function Toolbar({
       </div>
     </div>
   )
+}
+
+function updateSceneDividerAttributes(
+  editor: RichTextEditor,
+  beatId: string,
+  patch: Partial<Pick<SceneBeat, 'summary' | 'status'>>
+): boolean {
+  if (!editor) {
+    return false
+  }
+
+  const { state, view } = editor
+  const transaction = state.tr
+  let updated = false
+
+  state.doc.descendants((node, position) => {
+    if (node.type.name !== 'sceneDivider' || node.attrs.beatId !== beatId) {
+      return true
+    }
+
+    transaction.setNodeMarkup(position, undefined, {
+      ...node.attrs,
+      ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {})
+    })
+    updated = true
+    return false
+  })
+
+  if (updated && transaction.docChanged) {
+    view.dispatch(transaction)
+  }
+
+  return updated
+}
+
+function deleteSceneDividerByBeatId(editor: RichTextEditor, beatId: string): boolean {
+  if (!editor) {
+    return false
+  }
+
+  const { state, view } = editor
+  let deleteFrom: number | undefined
+  let deleteTo: number | undefined
+
+  state.doc.descendants((node, position) => {
+    if (node.type.name !== 'sceneDivider' || node.attrs.beatId !== beatId) {
+      return true
+    }
+
+    deleteFrom = position
+    deleteTo = position + node.nodeSize
+
+    const trailingNode = state.doc.nodeAt(deleteTo)
+    if (trailingNode?.type.name === 'paragraph' && trailingNode.content.size === 0) {
+      deleteTo += trailingNode.nodeSize
+    }
+
+    return false
+  })
+
+  if (deleteFrom === undefined || deleteTo === undefined) {
+    return false
+  }
+
+  view.dispatch(state.tr.delete(deleteFrom, deleteTo))
+  return true
+}
+
+function getBeatStatusLabel(status: SceneBeatStatus): string {
+  if (status === 'todo') {
+    return 'Todo'
+  }
+
+  if (status === 'done') {
+    return 'Done'
+  }
+
+  return 'WIP'
+}
+
+function getBeatStatusBadgeClasses(status: SceneBeatStatus): string {
+  if (status === 'todo') {
+    return 'border-border bg-panel text-textMuted'
+  }
+
+  if (status === 'done') {
+    return 'border-success/30 bg-success/10 text-success'
+  }
+
+  return 'border-accent/30 bg-accent/10 text-accent'
+}
+
+function getBeatStatusCardClasses(status: SceneBeatStatus): string {
+  if (status === 'todo') {
+    return 'border-border bg-panel hover:border-accent/40 hover:bg-white/60'
+  }
+
+  if (status === 'done') {
+    return 'border-success/30 bg-success/10 text-text'
+  }
+
+  return 'border-accent/30 bg-accentMuted/35 text-text'
 }
 
 function ToolbarButton({

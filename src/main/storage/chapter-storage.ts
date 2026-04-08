@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid'
 import { EMPTY_DOC } from '@shared/types'
 import type { Chapter, ChapterInput, ChapterSummary } from '@shared/types'
-import { calculateWordCount } from '@shared/utils'
+import { calculateWordCount, normalizeSceneBeat } from '@shared/utils'
 import { listJsonFiles, readJson, writeJsonAtomic } from './storage-engine'
 import { getBook, updateBook } from './book-storage'
 import { getChapterFilePath, getChaptersDir } from './path-utils'
@@ -83,7 +83,9 @@ export function normalizeChapter(chapter: Chapter): Chapter {
   const wordCount = calculateWordCount(chapter.content)
   return {
     ...chapter,
-    sceneBeats: chapter.sceneBeats ?? [],
+    sceneBeats: (chapter.sceneBeats ?? [])
+      .filter((beat): beat is Chapter['sceneBeats'][number] => Boolean(beat?.id))
+      .map((beat) => normalizeSceneBeat(beat)),
     content: chapter.content ?? EMPTY_DOC,
     wordCount
   }

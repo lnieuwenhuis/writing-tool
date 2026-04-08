@@ -11,7 +11,7 @@ export function tipTapToHtml(content: JSONContent): string {
 }
 
 export function tipTapToGoogleDocsHtml(content: JSONContent): string {
-  return toGoogleDocsFriendlyHtml(tipTapToHtml(content))
+  return toGoogleDocsFriendlyHtml(stripSceneDividerMarkersForExport(tipTapToHtml(content)))
 }
 
 function inlineSimpleClassStyles(html: string): string {
@@ -164,6 +164,15 @@ function toGoogleDocsFriendlyHtml(html: string): string {
 
     return `<table${nextTableAttributes}>${nextInnerHtml}</table>`
   })
+}
+
+function stripSceneDividerMarkersForExport(html: string): string {
+  return html
+    .replace(
+      /<div\b[^>]*data-type=(["'])scene-divider\1[^>]*><\/div>\s*(<p\b[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/p>)?/gi,
+      ''
+    )
+    .replace(/<div\b[^>]*data-type=(["'])scene-divider\1[^>]*><\/div>/gi, '')
 }
 
 function buildCenteredSingleCellTable(tagName: string, cellAttributes: string, cellContent: string): string {

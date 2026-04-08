@@ -17,6 +17,8 @@ import { calculateWordCount, reconcileSceneBeatsWithContent } from '@shared/util
 
 type ChapterUpdater = Partial<Chapter> | ((chapter: Chapter) => Chapter)
 
+let activeChapterSavePromise: Promise<void> | null = null
+
 export type CenterView =
   | { type: 'dashboard' }
   | { type: 'chapter'; chapterId: string }
@@ -316,6 +318,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveCurrentChapter: async () => {
+    if (activeChapterSavePromise) {
+      await activeChapterSavePromise
+
+      const latestState = get()
+      if (
+        latestState.currentChapter &&
+        latestState.isChapterDirty &&
+        latestState.saveState !== 'error'
+      ) {
+        await get().saveCurrentChapter()
+      }
+
+      return
+    }
+
     const { currentChapter, isChapterDirty } = get()
     if (!currentChapter || !isChapterDirty) {
       return
@@ -323,31 +340,65 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ saveState: 'saving', saveError: undefined })
 
-    try {
-      const reconciled = {
-        ...currentChapter,
-        sceneBeats: reconcileSceneBeatsWithContent(currentChapter.sceneBeats, currentChapter.content),
-        wordCount: calculateWordCount(currentChapter.content)
+    const reconciled = cloneChapterForSave({
+      ...currentChapter,
+      sceneBeats: reconcileSceneBeatsWithContent(currentChapter.sceneBeats, currentChapter.content),
+      wordCount: calculateWordCount(currentChapter.content)
+    })
+    const snapshotSignature = getChapterSaveSignature(reconciled)
+
+    activeChapterSavePromise = (async () => {
+      try {
+        const summary = await window.api.chapters.update(reconciled)
+        const recentSessions = await window.api.sessions.recent(7)
+
+        set((state) => {
+          const liveChapter = state.currentChapter
+          const sameChapterIsStillOpen = liveChapter?.id === reconciled.id
+          const liveChapterChangedSinceSnapshot =
+            sameChapterIsStillOpen &&
+            getChapterSaveSignature(liveChapter) !== snapshotSignature
+
+          return {
+            currentChapter:
+              sameChapterIsStillOpen && !liveChapterChangedSinceSnapshot
+                ? {
+                    ...reconciled,
+                    ...summary
+                  }
+                : liveChapter,
+            chapters: state.chapters
+              .map((chapter) => (chapter.id === summary.id ? summary : chapter))
+              .sort((left, right) => left.sortOrder - right.sortOrder),
+            recentSessions,
+            isChapterDirty:
+              sameChapterIsStillOpen && !liveChapterChangedSinceSnapshot
+                ? false
+                : state.isChapterDirty,
+            saveState:
+              sameChapterIsStillOpen && liveChapterChangedSinceSnapshot ? 'saving' : 'saved',
+            saveError: undefined
+          }
+        })
+      } catch (error) {
+        set({
+          saveState: 'error',
+          saveError: error instanceof Error ? error.message : 'Failed to save chapter'
+        })
+      } finally {
+        activeChapterSavePromise = null
       }
-      const summary = await window.api.chapters.update(reconciled)
-      set((state) => ({
-        currentChapter: {
-          ...reconciled,
-          ...summary
-        },
-        chapters: state.chapters
-          .map((chapter) => (chapter.id === summary.id ? summary : chapter))
-          .sort((left, right) => left.sortOrder - right.sortOrder),
-        isChapterDirty: false,
-        saveState: 'saved'
-      }))
-      const recentSessions = await window.api.sessions.recent(7)
-      set({ recentSessions })
-    } catch (error) {
-      set({
-        saveState: 'error',
-        saveError: error instanceof Error ? error.message : 'Failed to save chapter'
-      })
+    })()
+
+    await activeChapterSavePromise
+
+    const latestState = get()
+    if (
+      latestState.currentChapter &&
+      latestState.isChapterDirty &&
+      latestState.saveState !== 'error'
+    ) {
+      await get().saveCurrentChapter()
     }
   },
 
@@ -565,4 +616,23 @@ function getActiveCategories(
 
 export function getChapterStatusLabel(status: ChapterStatus): string {
   return STATUS_LABELS[status]
+}
+
+function cloneChapterForSave(chapter: Chapter): Chapter {
+  return JSON.parse(JSON.stringify(chapter)) as Chapter
+}
+
+function getChapterSaveSignature(chapter: Chapter | undefined): string {
+  if (!chapter) {
+    return ''
+  }
+
+  return JSON.stringify({
+    id: chapter.id,
+    title: chapter.title,
+    status: chapter.status,
+    notes: chapter.notes ?? '',
+    content: chapter.content,
+    sceneBeats: chapter.sceneBeats
+  })
 }
