@@ -20,6 +20,9 @@ export async function pickExportOutputPath(input: {
   defaultFileName: string
   format: BookExportFormat
 }): Promise<string | null> {
+  if (!Object.prototype.hasOwnProperty.call(FORMAT_FILTERS, input.format)) {
+    throw new Error(`Unsupported export format: ${String(input.format)}`)
+  }
   const filter = FORMAT_FILTERS[input.format]
   const safeBase = sanitizeFilename(input.defaultFileName) || 'manuscript'
   const defaultPath = safeBase.endsWith(`.${input.format}`) ? safeBase : `${safeBase}.${input.format}`
@@ -41,6 +44,10 @@ export async function exportBookToFile(
   storagePath: string,
   request: BookExportRequest
 ): Promise<BookExportResult> {
+  if (!Object.prototype.hasOwnProperty.call(FORMAT_FILTERS, request.format)) {
+    throw new Error(`Unsupported export format: ${String(request.format)}`)
+  }
+
   const book = await getBook(storagePath, request.seriesId, request.bookId)
   const allChapters = await listChapters(storagePath, request.seriesId, request.bookId)
 
@@ -99,12 +106,22 @@ async function writeBufferAtomic(filePath: string, buffer: Buffer): Promise<void
 
   let handle: fs.FileHandle | undefined
   try {
-    handle = await fs.open(tempPath, 'wx', 0o600)
+    handle = await fs.open(tempPath, 'wx', 0o644)
     await handle.writeFile(buffer)
     await handle.sync()
     await handle.close()
     handle = undefined
-    await fs.rename(tempPath, filePath)
+    try {
+      await fs.rename(tempPath, filePath)
+    } catch (renameErr) {
+      const code = (renameErr as NodeJS.ErrnoException | null)?.code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+        await fs.rename(tempPath, filePath)
+      } else {
+        throw renameErr
+      }
+    }
   } catch (error) {
     if (handle) {
       await handle.close().catch(() => undefined)

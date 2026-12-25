@@ -1,13 +1,20 @@
+import { createHash } from 'node:crypto'
 import type { JSONContent } from '@tiptap/core'
 import { escapeXml, type ExportDocumentOptions } from './docx-exporter'
 import { createZipBuffer, type ZipEntryInput } from './zip-writer'
 
+function toDeterministicUuid(seed: string): string {
+  const hex = createHash('sha256').update(seed).digest('hex').slice(0, 32)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
 export function buildEpubBuffer(options: ExportDocumentOptions): Buffer {
-  const bookId = `urn:uuid:writingtool-${options.book.id}`
+  const bookId = `urn:uuid:${toDeterministicUuid(`writingtool:${options.book.id}`)}`
   const title = options.book.title
-  const subtitle = options.subtitle?.trim() || options.book.subtitle?.trim()
+  const subtitle =
+    options.subtitle !== undefined ? options.subtitle.trim() : options.book.subtitle?.trim()
   const author = options.author?.trim() || 'Unknown Author'
-  const includeTitlePage = options.includeTitlePage !== false
+  const includeTitlePage = options.includeTitlePage !== false || options.chapters.length === 0
   const includeChapterNumbers = options.includeChapterNumbers === true
   const includeSceneDividers = options.includeSceneDividers !== false
   const modifiedIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
@@ -173,6 +180,8 @@ ${navListItems}
   <head>
     <meta name="dtb:uid" content="${escapeXml(bookId)}"/>
     <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
   </head>
   <docTitle><text>${escapeXml(title)}</text></docTitle>
   <navMap>
@@ -249,10 +258,21 @@ export function renderNodesToXhtml(
         break
       }
       case 'orderedList': {
+        const startAttr =
+          typeof node.attrs?.start === 'number' && node.attrs.start !== 1
+            ? ` start="${node.attrs.start}"`
+            : ''
         const items = (node.content ?? [])
           .map((item) => `<li>${renderNodesToXhtml(item.content ?? [], opts)}</li>`)
           .join('')
-        parts.push(`<ol>${items}</ol>`)
+        parts.push(`<ol${startAttr}>${items}</ol>`)
+        break
+      }
+      case 'codeBlock': {
+        const codeText = (node.content ?? [])
+          .map((child) => (child.type === 'text' && typeof child.text === 'string' ? child.text : ''))
+          .join('')
+        parts.push(`<pre><code>${escapeXml(codeText)}</code></pre>`)
         break
       }
       case 'sceneDivider': {
@@ -271,7 +291,17 @@ export function renderNodesToXhtml(
             const cells = (row.content ?? [])
               .map((cell) => {
                 const tag = cell.type === 'tableHeader' ? 'th' : 'td'
-                return `<${tag}>${renderNodesToXhtml(cell.content ?? [], opts)}</${tag}>`
+                const attrs: string[] = []
+                const colspan = Number(cell.attrs?.colspan ?? 1)
+                const rowspan = Number(cell.attrs?.rowspan ?? 1)
+                if (colspan > 1) {
+                  attrs.push(`colspan="${colspan}"`)
+                }
+                if (rowspan > 1) {
+                  attrs.push(`rowspan="${rowspan}"`)
+                }
+                const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : ''
+                return `<${tag}${attrStr}>${renderNodesToXhtml(cell.content ?? [], opts)}</${tag}>`
               })
               .join('')
             return `<tr>${cells}</tr>`

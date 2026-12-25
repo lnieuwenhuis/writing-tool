@@ -134,12 +134,11 @@ function App(): JSX.Element {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         const state = useAppStore.getState()
-        const hasOpenModal =
-          state.searchModalOpen ||
-          state.exportModalOpen ||
-          state.bibleFormOpen ||
-          Boolean(state.bibleDetailEntry)
-        if (!hasOpenModal && state.settings?.focusModeEnabled) {
+        // Never exit Focus Mode while any dialog (global or local) or the in-chapter Find bar is open.
+        const hasBlockingOverlay = Boolean(
+          document.querySelector('[role="dialog"], [data-find-bar="true"]')
+        )
+        if (!hasBlockingOverlay && state.settings?.focusModeEnabled) {
           event.preventDefault()
           void toggleFocusMode()
         }
@@ -147,7 +146,7 @@ function App(): JSX.Element {
       }
 
       const modifier = event.metaKey || event.ctrlKey
-      if (!modifier) {
+      if (!modifier || event.altKey) {
         return
       }
 

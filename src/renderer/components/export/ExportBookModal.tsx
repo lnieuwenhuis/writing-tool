@@ -71,7 +71,7 @@ export function ExportBookModal(): JSX.Element | null {
         format,
         chapterIds: selectedChapterIds,
         author: author.trim() || undefined,
-        subtitle: subtitle.trim() || undefined,
+        subtitle: subtitle.trim(),
         includeTitlePage,
         includeChapterNumbers,
         includeSceneDividers,

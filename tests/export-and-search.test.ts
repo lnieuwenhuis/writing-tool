@@ -5,13 +5,14 @@ import { inflateRawSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { EMPTY_DOC } from '@shared/types'
 import { createSeries } from '@main/storage/series-storage'
-import { createBook } from '@main/storage/book-storage'
+import { createBook, getBook, updateBook } from '@main/storage/book-storage'
 import {
   createChapter,
   deleteChapter,
   getChapter,
   listChapters,
   reorderChapters,
+  saveChapterWithConflictCheck,
   updateChapter
 } from '@main/storage/chapter-storage'
 import { saveBibleEntry } from '@main/storage/bible-storage'
@@ -74,6 +75,10 @@ function richChapterDoc(text: string): typeof EMPTY_DOC {
             content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Clue one' }] }]
           }
         ]
+      },
+      {
+        type: 'codeBlock',
+        content: [{ type: 'text', text: 'STATUS: HP 100/100\nMP 50/50' }]
       },
       {
         type: 'table',
@@ -144,8 +149,11 @@ describe('book export (DOCX, EPUB, PDF HTML) and book search/replace', () => {
     expect(docXml).toContain('<w:i/>')
     expect(docXml).toContain('italic &lt;note&gt;')
     expect(docXml).toContain('* * *')
+    expect(docXml).toContain('STATUS: HP 100/100')
     expect(docXml).toContain('w:fill="D9FBFF"')
     expect(docXml).toContain('Level Up!')
+    // Verify End-Of-Central-Directory signature is present at end of ZIP
+    expect(docx.readUInt32LE(docx.length - 22)).toBe(0x06054b50)
   })
 
   it('builds a valid EPUB 3 archive with uncompressed mimetype first and chapter XHTMLs', async () => {
@@ -179,12 +187,14 @@ describe('book export (DOCX, EPUB, PDF HTML) and book search/replace', () => {
     expect(entryMap.has('OEBPS/nav.xhtml')).toBe(true)
     expect(entryMap.has('OEBPS/toc.ncx')).toBe(true)
     expect(entryMap.get('OEBPS/chapter-001.xhtml')).toContain('<strong>bold &amp; bright</strong>')
+    expect(entryMap.get('OEBPS/chapter-001.xhtml')).toContain('<pre><code>STATUS: HP 100/100')
     expect(entryMap.get('OEBPS/chapter-001.xhtml')).toContain('<hr class="scene-break"/>')
 
     // Print HTML for PDF export should also include escaped markup and chapters
     const printHtml = buildManuscriptPrintHtml({ book, chapters, author: 'A. Writer' })
     expect(printHtml).toContain('Tides of Ash')
     expect(printHtml).toContain('Lanterns flickered')
+    expect(printHtml).toContain('STATUS: HP 100/100')
     expect(printHtml).toContain('italic &lt;note&gt;')
   })
 
@@ -307,5 +317,116 @@ describe('book export (DOCX, EPUB, PDF HTML) and book search/replace', () => {
     // Safety snapshot created before delete
     const deletedBackups = await listChapterSnapshots(storagePath, c1.id)
     expect(deletedBackups.some((s) => s.label?.includes('Backup before deleting'))).toBe(true)
+  })
+
+  it('finds and replaces phrases spanning inline formatting marks without corrupting marks', async () => {
+    const series = await createSeries(storagePath, { name: 'Cross-Mark Saga' })
+    const book = await createBook(storagePath, { seriesId: series.id, title: 'Formatted Book' })
+    const c1s = await createChapter(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      title: 'Ch 1'
+    })
+    const c1 = await getChapter(storagePath, series.id, book.id, c1s.id)
+    await updateChapter(storagePath, {
+      ...c1,
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Captain ' },
+              { type: 'text', text: 'Vane', marks: [{ type: 'bold' }] },
+              { type: 'text', text: ' visited café.' }
+            ]
+          }
+        ]
+      }
+    })
+
+    const search = await searchBookWorkspace(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      query: 'Captain Vane'
+    })
+    expect(search.chapterHits).toHaveLength(1)
+    expect(search.totalMatches).toBe(1)
+
+    const unicodeSearch = await searchBookWorkspace(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      query: 'café',
+      wholeWord: true
+    })
+    expect(unicodeSearch.totalMatches).toBe(1)
+
+    const replaced = await replaceInBookChapters(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      query: 'Captain Vane',
+      replacement: 'Admiral Kael'
+    })
+    expect(replaced.replacementsMade).toBe(1)
+
+    const after = await getChapter(storagePath, series.id, book.id, c1s.id)
+    expect(JSON.stringify(after.content)).toContain('Admiral Kael')
+    expect(JSON.stringify(after.content)).not.toContain('Vane')
+  })
+
+  it('preserves reordered chapterOrder when updating book metadata and blocks resurrecting deleted chapters', async () => {
+    const series = await createSeries(storagePath, { name: 'Order Guard Saga' })
+    const initialBook = await createBook(storagePath, { seriesId: series.id, title: 'Book' })
+    const c1 = await createChapter(storagePath, {
+      seriesId: series.id,
+      bookId: initialBook.id,
+      title: 'One'
+    })
+    const c2 = await createChapter(storagePath, {
+      seriesId: series.id,
+      bookId: initialBook.id,
+      title: 'Two'
+    })
+    const staleBook = await getBook(storagePath, series.id, initialBook.id)
+
+    await reorderChapters(storagePath, {
+      seriesId: series.id,
+      bookId: initialBook.id,
+      chapterOrder: [c2.id, c1.id]
+    })
+
+    // Saving metadata with a stale book copy must not revert chapterOrder on disk
+    const updatedBook = await updateBook(storagePath, {
+      ...staleBook,
+      wordCountGoal: 75000
+    })
+    expect(updatedBook.wordCountGoal).toBe(75000)
+    expect(updatedBook.chapterOrder).toEqual([c2.id, c1.id])
+
+    // Deleting a chapter snapshots unsaved edits and prevents stale non-forced saves from resurrecting it
+    const loadedC1 = await getChapter(storagePath, series.id, initialBook.id, c1.id)
+    await deleteChapter(storagePath, {
+      seriesId: series.id,
+      bookId: initialBook.id,
+      chapterId: c1.id,
+      unsavedCurrentChapter: {
+        ...loadedC1,
+        content: {
+          type: 'doc',
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Unsaved final words.' }] }]
+        }
+      }
+    })
+
+    const snaps = await listChapterSnapshots(storagePath, c1.id)
+    expect(snaps[0]?.wordCount).toBe(3)
+
+    await expect(
+      saveChapterWithConflictCheck(storagePath, {
+        chapter: loadedC1,
+        expectedRevision: loadedC1.revision,
+        expectedUpdatedAt: loadedC1.updatedAt
+      })
+    ).rejects.toThrow(/deleted/)
   })
 })

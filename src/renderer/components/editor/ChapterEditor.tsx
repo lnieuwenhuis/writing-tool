@@ -193,12 +193,14 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [findOpen])
 
-  // Insert character/location name from Story Bible panel.
+  // Insert plain text from Story Bible panel without HTML-parsing angle brackets.
   useEffect(() => {
     if (!editor || !pendingInsertText) {
       return
     }
-    editor.chain().focus().insertContent(pendingInsertText.text).run()
+    const { from, to } = editor.state.selection
+    editor.view.dispatch(editor.state.tr.insertText(pendingInsertText.text, from, to))
+    editor.commands.focus()
     clearPendingInsert()
   }, [editor, pendingInsertText, clearPendingInsert])
 
@@ -207,10 +209,11 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     if (!editor || !pendingSearchHighlight || pendingSearchHighlight.chapterId !== currentChapter.id) {
       return
     }
-    const query = pendingSearchHighlight.query
+    const { query, caseSensitive: highlightCaseSensitive = false } = pendingSearchHighlight
     setFindQuery(query)
+    setCaseSensitive(highlightCaseSensitive)
     setFindOpen(true)
-    const matches = findMatchesInEditor(editor, query, false)
+    const matches = findMatchesInEditor(editor, query, highlightCaseSensitive)
     if (matches.length > 0) {
       setActiveMatchIndex(0)
       editor.chain().focus().setTextSelection(matches[0]).scrollIntoView().run()
@@ -268,7 +271,8 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     }
     const idx = Math.min(activeMatchIndex, matches.length - 1)
     const range = matches[idx]
-    editor.chain().focus().insertContentAt(range, replaceText).run()
+    editor.view.dispatch(editor.state.tr.insertText(replaceText, range.from, range.to))
+    editor.commands.focus()
   }
 
   const replaceAllMatches = (): void => {
@@ -575,7 +579,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       ) : null}
 
       {findOpen ? (
-        <div className="border-b border-border bg-panelAlt px-6 py-3">
+        <div data-find-bar="true" className="border-b border-border bg-panelAlt px-6 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <Input
               autoFocus
@@ -736,20 +740,44 @@ function findMatchesInEditor(
     return results
   }
 
+  // Search across contiguous text runs inside each textblock so matches spanning bold/italic marks are found.
   editor.state.doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) {
-      return
+    if (!node.isTextblock) {
+      return true
     }
-    const haystack = caseSensitive ? node.text : node.text.toLowerCase()
+
+    let blockText = ''
+    const posMap: number[] = []
+    node.forEach((child, offset) => {
+      if (child.isText && child.text) {
+        const childStart = pos + 1 + offset
+        for (let i = 0; i < child.text.length; i += 1) {
+          posMap.push(childStart + i)
+        }
+        blockText += child.text
+      } else {
+        // Non-text inline leaf breaks contiguous text matching.
+        posMap.push(-1)
+        blockText += '\0'
+      }
+    })
+
+    const haystack = caseSensitive ? blockText : blockText.toLowerCase()
     let searchFrom = 0
     while (searchFrom < haystack.length) {
       const idx = haystack.indexOf(needle, searchFrom)
       if (idx === -1) {
         break
       }
-      results.push({ from: pos + idx, to: pos + idx + needle.length })
+      const from = posMap[idx]
+      const lastPos = posMap[idx + needle.length - 1]
+      if (from >= 0 && lastPos >= 0) {
+        results.push({ from, to: lastPos + 1 })
+      }
       searchFrom = idx + needle.length
     }
+
+    return false
   })
 
   return results

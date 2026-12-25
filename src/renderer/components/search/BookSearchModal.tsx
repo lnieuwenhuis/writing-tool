@@ -26,6 +26,7 @@ export function BookSearchModal(): JSX.Element | null {
   const [replacing, setReplacing] = useState(false)
   const [results, setResults] = useState<BookSearchResponse | null>(null)
   const [replaceMessage, setReplaceMessage] = useState<string | undefined>()
+  const [searchError, setSearchError] = useState<string | undefined>()
 
   const activeBook = books.find((book) => book.id === selectedBookId)
 
@@ -43,6 +44,7 @@ export function BookSearchModal(): JSX.Element | null {
     let cancelled = false
     const timer = window.setTimeout(() => {
       setSearching(true)
+      setSearchError(undefined)
       void saveCurrentChapter()
         .then(() =>
           window.api.books.search({
@@ -57,6 +59,11 @@ export function BookSearchModal(): JSX.Element | null {
         .then((response) => {
           if (!cancelled) {
             setResults(response)
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setSearchError(error instanceof Error ? error.message : 'Search failed')
           }
         })
         .finally(() => {
@@ -87,9 +94,11 @@ export function BookSearchModal(): JSX.Element | null {
     }
     setReplacing(true)
     setReplaceMessage(undefined)
+    setSearchError(undefined)
     try {
       const saved = await saveCurrentChapter()
       if (!saved) {
+        setSearchError('Resolve or save your active chapter before running book-wide replace.')
         return
       }
       const res = await window.api.books.replace({
@@ -104,9 +113,8 @@ export function BookSearchModal(): JSX.Element | null {
       setReplaceMessage(
         res.replacementsMade > 0
           ? `Replaced ${res.replacementsMade} match(es) across ${res.chaptersModified} chapter(s). A checkpoint was saved before each edit.`
-          : 'No matches replaced.'
+          : 'No body prose matches replaced.'
       )
-      // Re-run search to reflect updated state
       const refreshed = await window.api.books.search({
         seriesId: selectedSeriesId,
         bookId: selectedBookId,
@@ -116,10 +124,16 @@ export function BookSearchModal(): JSX.Element | null {
         includeBible
       })
       setResults(refreshed)
+    } catch (error) {
+      setSearchError(error instanceof Error ? error.message : 'Book-wide replace failed')
     } finally {
       setReplacing(false)
     }
   }
+
+  const hasBodyMatches = Boolean(
+    results?.chapterHits.some((hit) => hit.snippets.some((snippet) => snippet.source === 'body'))
+  )
 
   return (
     <Modal
@@ -173,7 +187,7 @@ export function BookSearchModal(): JSX.Element | null {
                 />
                 <Button
                   type="button"
-                  disabled={!query.trim() || replacing || (results?.chapterHits.length ?? 0) === 0}
+                  disabled={!query.trim() || replacing || !hasBodyMatches}
                   onClick={() => void handleReplaceAll()}
                 >
                   {replacing ? 'Replacing...' : 'Replace All in Book'}
@@ -214,6 +228,15 @@ export function BookSearchModal(): JSX.Element | null {
             </div>
           </div>
 
+          {searchError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger"
+            >
+              {searchError}
+            </div>
+          ) : null}
+
           {replaceMessage ? (
             <div className="rounded-xl border border-success/30 bg-success/10 px-4 py-2 text-sm text-success">
               {replaceMessage}
@@ -246,7 +269,7 @@ export function BookSearchModal(): JSX.Element | null {
                       type="button"
                       onClick={() => {
                         setOpen(false)
-                        void openChapter(hit.chapterId, results.query)
+                        void openChapter(hit.chapterId, { query: results.query, caseSensitive })
                       }}
                       className="w-full rounded-2xl border border-border bg-panelAlt p-4 text-left transition hover:border-accent/60"
                     >

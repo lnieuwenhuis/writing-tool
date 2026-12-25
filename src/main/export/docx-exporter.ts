@@ -110,7 +110,8 @@ function buildDocumentBodyXml(options: ExportDocumentOptions): string {
     parts.push(
       `<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>${escapeXml(options.book.title)}</w:t></w:r></w:p>`
     )
-    const subtitle = options.subtitle?.trim() || options.book.subtitle?.trim()
+    const subtitle =
+      options.subtitle !== undefined ? options.subtitle.trim() : options.book.subtitle?.trim()
     if (subtitle) {
       parts.push(
         `<w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t>${escapeXml(subtitle)}</w:t></w:r></w:p>`
@@ -181,24 +182,48 @@ function renderNodesToDocx(
       }
       case 'bulletList': {
         for (const item of node.content ?? []) {
-          out.push(
-            ...renderNodesToDocx(item.content ?? [], {
-              ...opts,
-              listPrefix: '• '
-            })
-          )
+          const itemChildren = item.content ?? []
+          itemChildren.forEach((child, childIdx) => {
+            out.push(
+              ...renderNodesToDocx([child], {
+                ...opts,
+                listPrefix: childIdx === 0 ? '• ' : undefined
+              })
+            )
+          })
         }
         break
       }
       case 'orderedList': {
+        const startNum =
+          typeof node.attrs?.start === 'number' && Number.isFinite(node.attrs.start)
+            ? node.attrs.start
+            : 1
         ;(node.content ?? []).forEach((item, idx) => {
-          out.push(
-            ...renderNodesToDocx(item.content ?? [], {
-              ...opts,
-              listPrefix: `${idx + 1}. `
-            })
-          )
+          const itemChildren = item.content ?? []
+          itemChildren.forEach((child, childIdx) => {
+            out.push(
+              ...renderNodesToDocx([child], {
+                ...opts,
+                listPrefix: childIdx === 0 ? `${startNum + idx}. ` : undefined
+              })
+            )
+          })
         })
+        break
+      }
+      case 'codeBlock': {
+        const codeText = (node.content ?? [])
+          .map((child) => (child.type === 'text' && typeof child.text === 'string' ? child.text : ''))
+          .join('')
+        const lines = codeText.split('\n')
+        const runs = lines
+          .map((line, lineIdx) => {
+            const br = lineIdx > 0 ? '<w:br/>' : ''
+            return `<w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/></w:rPr>${br}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`
+          })
+          .join('')
+        out.push(`<w:p><w:pPr><w:ind w:left="360"/></w:pPr>${runs}</w:p>`)
         break
       }
       case 'sceneDivider': {
@@ -243,10 +268,12 @@ function renderTableToDocx(
           const fillHex = extractHexFill(
             typeof cellNode.attrs?.style === 'string' ? cellNode.attrs.style : undefined
           )
+          const colspan = Number(cellNode.attrs?.colspan ?? 1)
+          const gridSpan = colspan > 1 ? `<w:gridSpan w:val="${colspan}"/>` : ''
           const shading = fillHex
             ? `<w:shd w:val="clear" w:color="auto" w:fill="${fillHex}"/>`
             : ''
-          return `<w:tc><w:tcPr>${shading}</w:tcPr>${cellBody}</w:tc>`
+          return `<w:tc><w:tcPr>${gridSpan}${shading}</w:tcPr>${cellBody}</w:tc>`
         })
         .join('')
       return `<w:tr>${cellsXml}</w:tr>`
@@ -303,6 +330,14 @@ function extractHexFill(style: string | undefined): string | undefined {
   const hex = value.match(/^#([0-9a-f]{6})$/i)
   if (hex) {
     return hex[1].toUpperCase()
+  }
+  const shortHex = value.match(/^#([0-9a-f]{3})$/i)
+  if (shortHex) {
+    return shortHex[1]
+      .split('')
+      .map((ch) => `${ch}${ch}`)
+      .join('')
+      .toUpperCase()
   }
   const rgb = value.match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i)
   if (rgb) {

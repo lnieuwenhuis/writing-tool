@@ -170,6 +170,10 @@ export async function saveChapterWithConflictCheck(
     const incomingNormalized = normalizeChapter(chapter)
     const incomingHash = computeChapterContentHash(incomingNormalized)
 
+    if (!force && !existing && expectedRevision !== undefined && expectedRevision > 0) {
+      throw new Error('This chapter was deleted from disk.')
+    }
+
     if (!force && existing) {
       // Always recompute hash from existing content so external edits without updating contentHash are caught.
       const existingHash = computeChapterContentHash(existing)
@@ -297,7 +301,12 @@ export async function restoreChapterFromSnapshot(
 
 export async function deleteChapter(
   storagePath: string,
-  input: { seriesId: string; bookId: string; chapterId: string }
+  input: {
+    seriesId: string
+    bookId: string
+    chapterId: string
+    unsavedCurrentChapter?: Chapter
+  }
 ): Promise<void> {
   const bookFilePath = getBookFilePath(storagePath, input.seriesId, input.bookId)
   const chapterPath = getChapterFilePath(
@@ -309,14 +318,23 @@ export async function deleteChapter(
 
   await withFileLock(bookFilePath, async () => {
     await withFileLock(chapterPath, async () => {
+      if (input.unsavedCurrentChapter) {
+        const unsaved = normalizeChapter(input.unsavedCurrentChapter)
+        await createChapterSnapshot(storagePath, unsaved, 'manual', {
+          label: `Backup before deleting "${unsaved.title}"`
+        })
+      }
+
       if (await fileExists(chapterPath)) {
-        try {
-          const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
-          await createChapterSnapshot(storagePath, existing, 'manual', {
-            label: `Backup before deleting "${existing.title}"`
-          })
-        } catch {
-          // Proceed with deletion even if corrupt.
+        if (!input.unsavedCurrentChapter) {
+          try {
+            const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+            await createChapterSnapshot(storagePath, existing, 'manual', {
+              label: `Backup before deleting "${existing.title}"`
+            })
+          } catch {
+            // Proceed with deletion even if corrupt.
+          }
         }
         await removeFile(chapterPath)
       }

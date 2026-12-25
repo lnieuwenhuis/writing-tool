@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { BrowserWindow } from 'electron'
 import type { PdfPageSize } from '@shared/types'
 import { escapeXml, type ExportDocumentOptions } from './docx-exporter'
@@ -11,7 +15,8 @@ export function buildManuscriptPrintHtml(options: PdfExportOptions): string {
   const includeTitlePage = options.includeTitlePage !== false
   const includeChapterNumbers = options.includeChapterNumbers === true
   const includeSceneDividers = options.includeSceneDividers !== false
-  const subtitle = options.subtitle?.trim() || options.book.subtitle?.trim()
+  const subtitle =
+    options.subtitle !== undefined ? options.subtitle.trim() : options.book.subtitle?.trim()
   const author = options.author?.trim()
 
   const sections: string[] = []
@@ -123,6 +128,9 @@ export function buildManuscriptPrintHtml(options: PdfExportOptions): string {
 
 export async function buildPdfBuffer(options: PdfExportOptions): Promise<Buffer> {
   const html = buildManuscriptPrintHtml(options)
+  const tempHtmlPath = join(tmpdir(), `writingtool-pdf-${process.pid}-${randomUUID()}.html`)
+  await fs.writeFile(tempHtmlPath, html, { encoding: 'utf-8', mode: 0o600 })
+
   const renderWindow = new BrowserWindow({
     show: false,
     width: 800,
@@ -136,8 +144,8 @@ export async function buildPdfBuffer(options: PdfExportOptions): Promise<Buffer>
   })
 
   try {
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
-    await renderWindow.loadURL(dataUrl)
+    // Load from a temp file instead of a data: URL so full-length novels never hit Chromium's 2 MB URL cap.
+    await renderWindow.loadFile(tempHtmlPath)
     const pdfBuffer = await renderWindow.webContents.printToPDF({
       printBackground: true,
       pageSize: options.pageSize ?? 'A4',
@@ -148,5 +156,6 @@ export async function buildPdfBuffer(options: PdfExportOptions): Promise<Buffer>
     if (!renderWindow.isDestroyed()) {
       renderWindow.destroy()
     }
+    await fs.unlink(tempHtmlPath).catch(() => undefined)
   }
 }

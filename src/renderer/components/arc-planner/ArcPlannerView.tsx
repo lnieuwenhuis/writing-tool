@@ -40,20 +40,28 @@ export function ArcPlannerView({ bookId }: { bookId: string }): JSX.Element {
   const handleCreateAndLinkChapter = async (
     arcEntry: BibleEntry,
     arcChapter: ArcChapterPlan,
-    fallbackIndex: number
+    chapterIndex: number
   ): Promise<void> => {
-    const title = arcChapter.title.trim() || `Chapter ${fallbackIndex + 1}`
+    const title = arcChapter.title.trim() || `Chapter ${chapterIndex + 1}`
     const created = await createChapter(title)
     if (!created) {
       return
     }
-    const nextArcChapters = normalizeArcChapters(arcEntry).map((item) =>
-      item.id === arcChapter.id ? { ...item, linkedChapterId: created.id } : item
+    const normalized = normalizeArcChapters(arcEntry)
+    const matchedById = normalized.some((item) => item.id === arcChapter.id)
+    const nextArcChapters = normalized.map((item, idx) =>
+      (matchedById ? item.id === arcChapter.id : idx === chapterIndex)
+        ? { ...item, linkedChapterId: created.id }
+        : item
     )
-    await saveArcEntry({
-      ...arcEntry,
-      arcChapters: nextArcChapters
-    })
+    try {
+      await saveArcEntry({
+        ...arcEntry,
+        arcChapters: nextArcChapters
+      })
+    } catch {
+      // Store surfaces error banner.
+    }
   }
 
   return (
@@ -224,9 +232,13 @@ export function ArcPlannerView({ bookId }: { bookId: string }): JSX.Element {
             setEditorOpen(false)
           }}
           onSave={async (entry) => {
-            await saveArcEntry(entry)
-            setEditingEntry(null)
-            setEditorOpen(false)
+            try {
+              await saveArcEntry(entry)
+              setEditingEntry(null)
+              setEditorOpen(false)
+            } catch {
+              // Store surfaces error banner.
+            }
           }}
         />
       ) : null}

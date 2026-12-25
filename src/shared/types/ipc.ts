@@ -105,7 +105,12 @@ export interface RendererApi {
     get(input: { seriesId: string; bookId: string; chapterId: string }): Promise<Chapter>
     update(chapter: Chapter): Promise<ChapterSummary>
     save(input: ChapterSaveInput): Promise<ChapterSaveResult>
-    delete(input: { seriesId: string; bookId: string; chapterId: string }): Promise<void>
+    delete(input: {
+      seriesId: string
+      bookId: string
+      chapterId: string
+      unsavedCurrentChapter?: Chapter
+    }): Promise<void>
     reorder(input: {
       seriesId: string
       bookId: string

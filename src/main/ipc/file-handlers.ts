@@ -139,7 +139,15 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
 
   ipcMain.handle(
     'chapters:delete',
-    async (_event, input: { seriesId: string; bookId: string; chapterId: string }) => {
+    async (
+      _event,
+      input: {
+        seriesId: string
+        bookId: string
+        chapterId: string
+        unsavedCurrentChapter?: Chapter
+      }
+    ) => {
       const storagePath = await requireStoragePath()
       return deleteChapter(storagePath, input)
     }

@@ -73,7 +73,7 @@ test.describe('Writer workflow: connected Editor + Bible + Arc Planner, Search, 
       await expect(window.locator('select').nth(1)).toContainText('Storm Over Saltmere')
 
       // 1. Add a Character in Series Story Bible
-      await window.getByRole('button', { name: 'Add', exact: true }).last().click()
+      await window.getByRole('button', { name: 'Add bible entry' }).click()
       await window.locator('#bible-name').fill('Captain Vane')
       await window.getByRole('button', { name: 'Save Entry' }).click()
       await expect(window.getByText('Captain Vane')).toBeVisible()
@@ -107,17 +107,37 @@ test.describe('Writer workflow: connected Editor + Bible + Arc Planner, Search, 
       await expect(window.getByText(/Harbor Siege Arc — Arrival at Dawn/)).toBeVisible()
       await expect(window.getByText('Captain Vane spots the black sails on the horizon.')).toBeVisible()
 
-      // Type prose mentioning Captain Vane and verify Bible mention detection + Cmd/Ctrl+B bold works!
+      // Type prose mentioning Captain Vane and verify Cmd/Ctrl+B bold works (not hijacked by Bible panel)!
       await editor.click()
-      await window.keyboard.type('Captain Vane stood at the lighthouse as the storm broke.')
+      await window.keyboard.type('Captain Vane stood at the ')
+      await window.keyboard.press('Control+b')
+      await window.keyboard.type('lighthouse')
+      await window.keyboard.press('Control+b')
+      await window.keyboard.type(' as the storm broke.')
+      await expect(editor.locator('strong')).toContainText('lighthouse')
+      await window.keyboard.press('Control+s')
+      await expect(window.getByText('Saved')).toBeVisible()
+
+      // Test in-chapter Find & Replace handles plain text with angle brackets safely (no HTML stripping)
+      await window.keyboard.press('Control+f')
+      await window.getByRole('textbox', { name: 'Find in chapter' }).fill('storm')
+      await window.getByRole('textbox', { name: 'Replace in chapter' }).fill('<System Storm>')
+      await window.getByRole('button', { name: 'Replace', exact: true }).click()
+      await expect(editor).toContainText('<System Storm>')
+      await window.getByRole('button', { name: 'Close find bar' }).click()
       await window.keyboard.press('Control+s')
       await expect(window.getByText('Saved')).toBeVisible()
 
       await window.getByRole('button', { name: /Mentioned in this chapter/ }).click()
       await expect(window.getByText('Captain Vane').first()).toBeVisible()
 
-      // 4. Focus Mode enter & Escape exit
+      // 4. Focus Mode: Escape closes in-chapter Find bar FIRST without exiting Focus Mode, then second Escape exits Focus Mode
       await window.getByRole('button', { name: 'Focus', exact: true }).click()
+      await expect(window.getByRole('button', { name: 'Exit Focus Mode' })).toBeVisible()
+      await window.keyboard.press('Control+f')
+      await expect(window.getByLabel('Find in chapter')).toBeVisible()
+      await window.keyboard.press('Escape')
+      await expect(window.getByLabel('Find in chapter')).not.toBeVisible()
       await expect(window.getByRole('button', { name: 'Exit Focus Mode' })).toBeVisible()
       await window.keyboard.press('Escape')
       await expect(window.getByRole('button', { name: 'Dashboard' })).toBeVisible()

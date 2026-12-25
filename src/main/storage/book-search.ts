@@ -5,13 +5,16 @@ import type {
   BookReplaceResponse,
   BookSearchRequest,
   BookSearchResponse,
+  Chapter,
   ChapterSearchHit,
   SearchMatchSnippet
 } from '@shared/types'
 import { extractText } from '@shared/utils'
 import { listBibleEntries } from './bible-storage'
-import { listChapters, updateChapter } from './chapter-storage'
-import { createChapterSnapshot } from './version-history'
+import { listChapters, normalizeChapter } from './chapter-storage'
+import { getChapterFilePath } from './path-utils'
+import { fileExists, readJson, withFileLock, writeJsonAtomic } from './storage-engine'
+import { computeChapterContentHash, createChapterSnapshot } from './version-history'
 
 const MAX_SNIPPETS_PER_HIT = 5
 const SNIPPET_CONTEXT_CHARS = 48
@@ -97,7 +100,12 @@ export async function searchBookWorkspace(
         count += collectMatches(text, regex, 'field', snippets)
       }
       for (const arcChapter of entry.arcChapters ?? []) {
-        count += collectMatches(`${arcChapter.title} ${arcChapter.summary}`, regex, 'field', snippets)
+        count += collectMatches(
+          `${arcChapter.title} ${arcChapter.summary}`,
+          regex,
+          'field',
+          snippets
+        )
       }
 
       if (count > 0) {
@@ -127,7 +135,7 @@ export async function replaceInBookChapters(
   storagePath: string,
   request: BookReplaceRequest
 ): Promise<BookReplaceResponse> {
-  const trimmedQuery = request.query
+  const trimmedQuery = request.query.trim()
   if (!trimmedQuery) {
     return { chaptersModified: 0, replacementsMade: 0, modifiedChapterIds: [] }
   }
@@ -137,36 +145,59 @@ export async function replaceInBookChapters(
     wholeWord: request.wholeWord
   })
 
-  const chapters = await listChapters(storagePath, request.seriesId, request.bookId)
+  const chapterSummaries = await listChapters(storagePath, request.seriesId, request.bookId)
   const targetIds = request.chapterIds ? new Set(request.chapterIds) : undefined
 
   let chaptersModified = 0
   let replacementsMade = 0
   const modifiedChapterIds: string[] = []
 
-  for (const chapter of chapters) {
-    if (targetIds && !targetIds.has(chapter.id)) {
+  for (const summary of chapterSummaries) {
+    if (targetIds && !targetIds.has(summary.id)) {
       continue
     }
 
-    const { content: nextContent, count } = replaceInTipTapNode(
-      chapter.content,
-      regex,
-      request.replacement
+    const chapterPath = getChapterFilePath(
+      storagePath,
+      summary.seriesId,
+      summary.bookId,
+      summary.id
     )
 
-    if (count > 0) {
-      // Save a pre-replace checkpoint so book-wide replace is always 100% reversible.
-      await createChapterSnapshot(storagePath, chapter, 'manual', {
+    // Acquire per-chapter lock before reading, snapshotting, replacing, and writing so concurrent saves are never lost.
+    const replacedCount = await withFileLock(chapterPath, async () => {
+      if (!(await fileExists(chapterPath))) {
+        return 0
+      }
+      const freshChapter = normalizeChapter(await readJson<Chapter>(chapterPath))
+      const { content: nextContent, count } = replaceInTipTapNode(
+        freshChapter.content,
+        regex,
+        request.replacement
+      )
+      if (count === 0) {
+        return 0
+      }
+
+      await createChapterSnapshot(storagePath, freshChapter, 'manual', {
         label: `Before replace "${trimmedQuery}" -> "${request.replacement}"`
       })
-      await updateChapter(storagePath, {
-        ...chapter,
-        content: nextContent
+
+      const updated = normalizeChapter({
+        ...freshChapter,
+        content: nextContent,
+        revision: (freshChapter.revision ?? 0) + 1,
+        updatedAt: new Date().toISOString()
       })
+      updated.contentHash = computeChapterContentHash(updated)
+      await writeJsonAtomic(chapterPath, updated)
+      return count
+    })
+
+    if (replacedCount > 0) {
       chaptersModified += 1
-      replacementsMade += count
-      modifiedChapterIds.push(chapter.id)
+      replacementsMade += replacedCount
+      modifiedChapterIds.push(summary.id)
     }
   }
 
@@ -182,38 +213,118 @@ function replaceInTipTapNode(
   regex: RegExp,
   replacement: string
 ): { content: JSONContent; count: number } {
-  let count = 0
+  let totalCount = 0
 
   const walk = (current: JSONContent): JSONContent => {
-    if (current.type === 'text' && typeof current.text === 'string') {
-      regex.lastIndex = 0
-      const matches = current.text.match(regex)
-      if (!matches || matches.length === 0) {
-        return current
-      }
-      count += matches.length
-      regex.lastIndex = 0
-      return {
-        ...current,
-        text: current.text.replace(regex, () => replacement)
-      }
-    }
-
-    if (!current.content) {
+    if (!current.content || current.content.length === 0) {
       return current
     }
 
-    const nextChildren = current.content.map((child) => walk(child))
+    // If this block contains inline text nodes, replace across formatting/mark boundaries cleanly.
+    const hasInlineText = current.content.some((child) => child.type === 'text')
+    if (hasInlineText) {
+      const { children, count } = replaceAcrossInlineChildren(current.content, regex, replacement)
+      totalCount += count
+      return { ...current, content: children }
+    }
+
     return {
       ...current,
-      content: nextChildren
+      content: current.content.map((child) => walk(child))
     }
   }
 
   return {
     content: walk(node),
-    count
+    count: totalCount
   }
+}
+
+function replaceAcrossInlineChildren(
+  children: JSONContent[],
+  regex: RegExp,
+  replacement: string
+): { children: JSONContent[]; count: number } {
+  // Split children into contiguous runs of text nodes (separated by non-text inline nodes like hardBreak).
+  const out: JSONContent[] = []
+  let run: JSONContent[] = []
+  let totalCount = 0
+
+  const flushRun = (): void => {
+    if (run.length === 0) {
+      return
+    }
+    const texts = run.map((node) => node.text ?? '')
+    const combined = texts.join('')
+    regex.lastIndex = 0
+    const matches: Array<{ start: number; end: number }> = []
+    let m: RegExpExecArray | null
+    while ((m = regex.exec(combined)) !== null) {
+      if (m[0].length === 0) {
+        regex.lastIndex += 1
+        continue
+      }
+      matches.push({ start: m.index, end: m.index + m[0].length })
+    }
+
+    if (matches.length === 0) {
+      out.push(...run)
+      run = []
+      return
+    }
+
+    totalCount += matches.length
+
+    // Build character-to-node offsets and apply replacements from end to start preserving marks.
+    const mutable = run.map((node) => ({ ...node, text: node.text ?? '' }))
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const { start, end } = matches[i]
+      let cursor = 0
+      let placedReplacement = false
+
+      for (let idx = 0; idx < mutable.length; idx += 1) {
+        const len = mutable[idx].text.length
+        const segStart = cursor
+        const segEnd = cursor + len
+        cursor = segEnd
+
+        if (segEnd <= start || segStart >= end) {
+          continue
+        }
+
+        const localStart = Math.max(0, start - segStart)
+        const localEnd = Math.min(len, end - segStart)
+        const prefix = mutable[idx].text.slice(0, localStart)
+        const suffix = mutable[idx].text.slice(localEnd)
+
+        if (!placedReplacement) {
+          mutable[idx].text = `${prefix}${replacement}${suffix}`
+          placedReplacement = true
+        } else {
+          mutable[idx].text = `${prefix}${suffix}`
+        }
+      }
+    }
+
+    for (const node of mutable) {
+      if (node.text.length > 0) {
+        out.push(node)
+      }
+    }
+    run = []
+  }
+
+  for (const child of children) {
+    if (child.type === 'text' && typeof child.text === 'string') {
+      run.push(child)
+    } else {
+      flushRun()
+      out.push(child)
+    }
+  }
+  flushRun()
+
+  return { children: out, count: totalCount }
 }
 
 function collectMatches(
@@ -258,7 +369,8 @@ export function buildSearchRegex(
   options: { caseSensitive?: boolean; wholeWord?: boolean } = {}
 ): RegExp {
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = options.wholeWord ? `\\b${escaped}\\b` : escaped
-  const flags = options.caseSensitive ? 'g' : 'gi'
+  // Unicode-aware word boundaries so accented characters (café, naïve) work properly.
+  const pattern = options.wholeWord ? `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])` : escaped
+  const flags = options.caseSensitive ? 'gu' : 'giu'
   return new RegExp(pattern, flags)
 }

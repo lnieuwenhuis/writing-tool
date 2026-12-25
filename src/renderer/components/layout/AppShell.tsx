@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Minimize2 } from 'lucide-react'
 import { clamp } from '@shared/utils'
+import { BibleModals } from '../bible/BibleModals'
 import { BiblePanel } from '../bible/BiblePanel'
 import { Button } from '../common/ui'
 import { DashboardView } from '../dashboard/DashboardView'
@@ -113,6 +114,7 @@ export function AppShell(): JSX.Element {
         </div>
       ) : null}
 
+      <BibleModals />
       <BookSearchModal />
       <ExportBookModal />
     </div>

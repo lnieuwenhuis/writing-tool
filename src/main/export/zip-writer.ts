@@ -27,8 +27,8 @@ export function createZipBuffer(entries: ZipEntryInput[]): Buffer {
     localHeader.writeUInt16LE(20, 4) // Version needed to extract (2.0)
     localHeader.writeUInt16LE(flags, 6)
     localHeader.writeUInt16LE(compressionMethod, 8)
-    localHeader.writeUInt16LE(0, 10) // Mod time
-    localHeader.writeUInt16LE(0, 12) // Mod date
+    localHeader.writeUInt16LE(0, 10) // Mod time (00:00:00)
+    localHeader.writeUInt16LE(0x0021, 12) // Valid DOS mod date (1980-01-01)
     localHeader.writeUInt32LE(crc, 14)
     localHeader.writeUInt32LE(compressedData.length, 18)
     localHeader.writeUInt32LE(rawData.length, 22)
@@ -43,8 +43,8 @@ export function createZipBuffer(entries: ZipEntryInput[]): Buffer {
     centralHeader.writeUInt16LE(20, 6) // Version needed
     centralHeader.writeUInt16LE(flags, 8)
     centralHeader.writeUInt16LE(compressionMethod, 10)
-    centralHeader.writeUInt16LE(0, 12) // Mod time
-    centralHeader.writeUInt16LE(0, 14) // Mod date
+    centralHeader.writeUInt16LE(0, 12) // Mod time (00:00:00)
+    centralHeader.writeUInt16LE(0x0021, 14) // Valid DOS mod date (1980-01-01)
     centralHeader.writeUInt32LE(crc, 16)
     centralHeader.writeUInt32LE(compressedData.length, 20)
     centralHeader.writeUInt32LE(rawData.length, 24)

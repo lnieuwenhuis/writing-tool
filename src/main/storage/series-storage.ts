@@ -68,5 +68,20 @@ export async function writeSeriesUnlocked(storagePath: string, series: Series): 
 
 export async function updateSeries(storagePath: string, series: Series): Promise<Series> {
   const filePath = getSeriesFilePath(storagePath, series.id)
-  return withFileLock(filePath, () => writeSeriesUnlocked(storagePath, series))
+  return withFileLock(filePath, async () => {
+    let latestOnDisk: Series | undefined
+    try {
+      latestOnDisk = await getSeries(storagePath, series.id)
+    } catch {
+      latestOnDisk = undefined
+    }
+    return writeSeriesUnlocked(storagePath, {
+      ...latestOnDisk,
+      ...series,
+      bookOrder:
+        latestOnDisk && series.updatedAt !== latestOnDisk.updatedAt
+          ? latestOnDisk.bookOrder
+          : series.bookOrder
+    })
+  })
 }
