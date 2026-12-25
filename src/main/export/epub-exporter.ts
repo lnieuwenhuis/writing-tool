@@ -259,7 +259,9 @@ export function renderNodesToXhtml(
       }
       case 'orderedList': {
         const startAttr =
-          typeof node.attrs?.start === 'number' && node.attrs.start !== 1
+          typeof node.attrs?.start === 'number' &&
+          Number.isFinite(node.attrs.start) &&
+          node.attrs.start !== 1
             ? ` start="${node.attrs.start}"`
             : ''
         const items = (node.content ?? [])

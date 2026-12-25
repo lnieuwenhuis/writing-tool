@@ -1,9 +1,16 @@
 import { promises as fs } from 'fs'
 import { basename, dirname, extname, join } from 'path'
 import type { BibleEntry, Book, Chapter, ChapterStatus, Series } from '@shared/types'
-import { createBook, listBooks, updateBook } from './book-storage'
+import { createBook, getBook, listBooks } from './book-storage'
 import { listBibleEntries, saveBibleEntry } from './bible-storage'
-import { createChapter, getChapter, listChapterSummaries, listChapters, updateChapter } from './chapter-storage'
+import {
+  createChapter,
+  getChapter,
+  listChapterSummaries,
+  listChapters,
+  reorderChapters,
+  updateChapter
+} from './chapter-storage'
 import { createSeries, listSeries } from './series-storage'
 import { fileExists, listSubdirectories, readExternalJson } from './storage-engine'
 
@@ -243,10 +250,12 @@ async function syncChapters(
     .map((chapter) => chapter.id)
 
   if (!sameOrderedValues(book.chapterOrder, orderedChapterIds)) {
-    return updateBook(storagePath, {
-      ...book,
+    await reorderChapters(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
       chapterOrder: orderedChapterIds
     })
+    return getBook(storagePath, series.id, book.id)
   }
 
   return book

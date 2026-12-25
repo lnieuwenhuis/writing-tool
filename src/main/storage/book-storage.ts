@@ -113,27 +113,18 @@ export async function writeBookUnlocked(storagePath: string, book: Book): Promis
 export async function updateBook(storagePath: string, book: Book): Promise<Book> {
   const bookFilePath = getBookFilePath(storagePath, book.seriesId, book.id)
   return withFileLock(bookFilePath, async () => {
-    // Merge onto latest on-disk book so metadata saves never clobber concurrent chapterOrder updates.
+    // Always preserve authoritative on-disk chapterOrder; order mutations use create/delete/reorderChapters.
     let latestOnDisk: Book | undefined
     try {
       latestOnDisk = await getBook(storagePath, book.seriesId, book.id)
     } catch {
       latestOnDisk = undefined
     }
-    const mergedOrder =
-      book.chapterOrder.length > 0 || !latestOnDisk
-        ? Array.from(new Set([...book.chapterOrder, ...(latestOnDisk?.chapterOrder ?? [])])).filter(
-            (id) => (latestOnDisk ? latestOnDisk.chapterOrder.includes(id) || book.chapterOrder.includes(id) : true)
-          )
-        : latestOnDisk.chapterOrder
 
     return writeBookUnlocked(storagePath, {
       ...latestOnDisk,
       ...book,
-      chapterOrder:
-        latestOnDisk && book.updatedAt === latestOnDisk.updatedAt
-          ? book.chapterOrder
-          : latestOnDisk?.chapterOrder ?? mergedOrder
+      chapterOrder: latestOnDisk ? latestOnDisk.chapterOrder : book.chapterOrder
     })
   })
 }

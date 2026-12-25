@@ -131,19 +131,20 @@ export async function buildPdfBuffer(options: PdfExportOptions): Promise<Buffer>
   const tempHtmlPath = join(tmpdir(), `writingtool-pdf-${process.pid}-${randomUUID()}.html`)
   await fs.writeFile(tempHtmlPath, html, { encoding: 'utf-8', mode: 0o600 })
 
-  const renderWindow = new BrowserWindow({
-    show: false,
-    width: 800,
-    height: 1100,
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      javascript: false
-    }
-  })
-
+  let renderWindow: BrowserWindow | undefined
   try {
+    renderWindow = new BrowserWindow({
+      show: false,
+      width: 800,
+      height: 1100,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        javascript: false
+      }
+    })
+
     // Load from a temp file instead of a data: URL so full-length novels never hit Chromium's 2 MB URL cap.
     await renderWindow.loadFile(tempHtmlPath)
     const pdfBuffer = await renderWindow.webContents.printToPDF({
@@ -153,7 +154,7 @@ export async function buildPdfBuffer(options: PdfExportOptions): Promise<Buffer>
     })
     return Buffer.from(pdfBuffer)
   } finally {
-    if (!renderWindow.isDestroyed()) {
+    if (renderWindow && !renderWindow.isDestroyed()) {
       renderWindow.destroy()
     }
     await fs.unlink(tempHtmlPath).catch(() => undefined)

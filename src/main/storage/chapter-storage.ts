@@ -170,7 +170,11 @@ export async function saveChapterWithConflictCheck(
     const incomingNormalized = normalizeChapter(chapter)
     const incomingHash = computeChapterContentHash(incomingNormalized)
 
-    if (!force && !existing && expectedRevision !== undefined && expectedRevision > 0) {
+    if (
+      !force &&
+      !existing &&
+      (expectedRevision !== undefined || expectedUpdatedAt !== undefined)
+    ) {
       throw new Error('This chapter was deleted from disk.')
     }
 

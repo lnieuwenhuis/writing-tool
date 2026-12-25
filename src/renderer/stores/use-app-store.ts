@@ -268,7 +268,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ error: message })
       }
     } finally {
-      set({ bootstrapping: false, loadingWorkspace: false })
+      if (requestSeq === loadWorkspaceRequestSeq) {
+        set({ bootstrapping: false, loadingWorkspace: false })
+      }
     }
   },
 
