@@ -76,12 +76,15 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
   try {
     const settings = await readJson<AppSettings>(settingsPath)
     return normalizeSettings(storagePath, settings)
-  } catch {
-    // readJson already quarantined the corrupt file into .corrupt.*.bak; recover with defaults
-    // so the user is never trapped in an unrecoverable setup loop.
-    const recovered = createDefaultSettings(storagePath)
-    await saveSettings(recovered)
-    return recovered
+  } catch (error) {
+    // Only replace settings with defaults on genuine JSON corruption (already quarantined by readJson).
+    // Rethrow transient I/O/lock errors so valid settings are never overwritten.
+    if (error instanceof SyntaxError) {
+      const recovered = createDefaultSettings(storagePath)
+      await saveSettings(recovered)
+      return recovered
+    }
+    throw error
   }
 }
 
@@ -177,11 +180,15 @@ export async function loadBootstrapContext(): Promise<BootstrapPayload> {
   const folderPresent = storagePath ? await directoryExists(storagePath) : false
   const settings = storagePath && folderPresent ? await loadSettings(storagePath) : undefined
 
-  const expectedConfiguredWorkspace = Boolean(
-    bootstrap.hasCompletedSetup || bootstrap.storagePathOverride
-  )
+  // Only treat the workspace as missing when setup was previously completed (not explicitly reset via Run Full Setup).
+  const expectedConfiguredWorkspace =
+    bootstrap.hasCompletedSetup === true ||
+    (bootstrap.hasCompletedSetup === undefined && Boolean(bootstrap.storagePathOverride))
   const workspaceMissing = Boolean(expectedConfiguredWorkspace && (!folderPresent || !settings))
-  const setupCompleted = Boolean(settings?.hasCompletedSetup || bootstrap.hasCompletedSetup)
+  const setupCompleted = Boolean(
+    bootstrap.hasCompletedSetup !== false &&
+      (settings?.hasCompletedSetup || bootstrap.hasCompletedSetup)
+  )
 
   return {
     bootstrap,
@@ -194,9 +201,14 @@ export async function loadBootstrapContext(): Promise<BootstrapPayload> {
 }
 
 export async function markSetupIncomplete(): Promise<void> {
+  const existingBootstrap = await readBootstrapState()
+  const existingPath = existingBootstrap.storagePathOverride
+  const existingPathPresent = existingPath ? await directoryExists(existingPath) : false
+
   const updatedBootstrap = await updateBootstrapState((bootstrap) => ({
     ...bootstrap,
-    hasCompletedSetup: false
+    hasCompletedSetup: false,
+    storagePathOverride: existingPathPresent ? bootstrap.storagePathOverride : undefined
   }))
 
   const storagePath = updatedBootstrap.storagePathOverride

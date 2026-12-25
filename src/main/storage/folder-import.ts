@@ -5,7 +5,7 @@ import { createBook, listBooks, updateBook } from './book-storage'
 import { listBibleEntries, saveBibleEntry } from './bible-storage'
 import { createChapter, getChapter, listChapterSummaries, listChapters, updateChapter } from './chapter-storage'
 import { createSeries, listSeries } from './series-storage'
-import { fileExists, listSubdirectories, readJson } from './storage-engine'
+import { fileExists, listSubdirectories, readExternalJson } from './storage-engine'
 
 const RESERVED_DIR_NAMES = new Set(['WritingTool', 'series', 'sessions'])
 const SUPPORTED_CHAPTER_FILE_EXTENSIONS = new Set(['.gdoc', '.docx', '.doc', '.md', '.txt', '.rtf'])
@@ -304,7 +304,7 @@ async function readGoogleDocPointer(filePath: string): Promise<{
   }
 
   try {
-    const pointer = await readJson<{
+    const pointer = await readExternalJson<{
       doc_id?: string
       resource_key?: string
     }>(filePath)

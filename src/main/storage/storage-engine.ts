@@ -122,6 +122,11 @@ export async function quarantineCorruptFile(
   }
 }
 
+export async function readExternalJson<T>(filePath: string): Promise<T> {
+  const content = await fs.readFile(filePath, 'utf-8')
+  return JSON.parse(content) as T
+}
+
 export async function readJson<T>(filePath: string, fallback?: T): Promise<T> {
   try {
     const content = await fs.readFile(filePath, 'utf-8')

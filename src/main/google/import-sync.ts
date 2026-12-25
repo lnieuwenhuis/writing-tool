@@ -5,7 +5,7 @@ import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/b
 import { getChapter, listChapters, updateChapter } from '../storage/chapter-storage'
 import { listBooks } from '../storage/book-storage'
 import { listSeries } from '../storage/series-storage'
-import { readJson } from '../storage/storage-engine'
+import { readExternalJson } from '../storage/storage-engine'
 import { createChapterSnapshot } from '../storage/version-history'
 import { DriveClient } from './drive-client'
 import { htmlToTipTap } from './docs-converter'
@@ -237,7 +237,7 @@ async function readGoogleDocPointer(
   }
 
   try {
-    const pointer = await readJson<{
+    const pointer = await readExternalJson<{
       doc_id?: string
       resource_key?: string
     }>(filePath)

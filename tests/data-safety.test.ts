@@ -6,6 +6,7 @@ import { EMPTY_DOC } from '@shared/types'
 import {
   clearRecordedHealthIssues,
   getRecordedHealthIssues,
+  readExternalJson,
   readJson,
   withFileLock,
   writeJsonAtomic
@@ -458,5 +459,15 @@ describe('data safety & storage durability', () => {
       restored.preRestoreSnapshotId!
     )
     expect(preRestoreSnap.wordCount).toBe(7)
+  })
+
+  it('never renames or quarantines external files via readExternalJson', async () => {
+    const gdocPath = join(storagePath, 'Chapter 1.gdoc')
+    writeFileSync(gdocPath, '', 'utf-8')
+
+    await expect(readExternalJson(gdocPath)).rejects.toThrow()
+    expect(existsSync(gdocPath)).toBe(true)
+    const backups = readdirSync(storagePath).filter((name) => name.includes('.corrupt.'))
+    expect(backups).toEqual([])
   })
 })

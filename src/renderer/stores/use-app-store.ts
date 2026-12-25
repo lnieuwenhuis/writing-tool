@@ -24,6 +24,7 @@ type ChapterUpdater = Partial<Chapter> | ((chapter: Chapter) => Chapter)
 let activeChapterSavePromise: Promise<boolean> | null = null
 let openChapterRequestSeq = 0
 let workspaceMutationVersion = 0
+let chapterRestoreSeq = 0
 
 export type CenterView =
   | { type: 'dashboard' }
@@ -543,6 +544,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // Capture signature of pre-reconciled store state so beat reconciliation never triggers an infinite save loop.
     const snapshotSignature = getChapterSaveSignature(currentChapter)
+    const restoreSeqAtStart = chapterRestoreSeq
     const reconciled = cloneChapterForSave({
       ...currentChapter,
       sceneBeats: reconcileSceneBeatsWithContent(currentChapter.sceneBeats, currentChapter.content),
@@ -577,6 +579,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         const recentSessions = await window.api.sessions.recent(7).catch(() => get().recentSessions)
 
         set((state) => {
+          if (chapterRestoreSeq !== restoreSeqAtStart) {
+            return { recentSessions }
+          }
+
           const liveChapter = state.currentChapter
           const sameChapterIsStillOpen = liveChapter?.id === reconciled.id
           const liveChapterChangedSinceSnapshot =
@@ -744,7 +750,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   restoreChapterSnapshot: async (snapshotId) => {
-    if (activeChapterSavePromise) {
+    chapterRestoreSeq += 1
+    while (activeChapterSavePromise) {
       await activeChapterSavePromise
     }
 

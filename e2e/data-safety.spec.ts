@@ -237,9 +237,21 @@ test.describe('Data safety E2E guarantees', () => {
 
       // Dedicated recovery UI must appear instead of crashing or showing an empty workspace
       await expect(window.getByText('Workspace folder not found')).toBeVisible()
-      const relocateInput = window.locator('#relocate-path-input')
-      await relocateInput.fill(movedWorkspaceDir)
-      await window.getByRole('button', { name: 'Locate Moved Folder' }).click()
+
+      // Selecting an unrelated empty directory must show a helpful error instead of silently creating an empty workspace
+      const emptyDir = mkdtempSync(join(tmpdir(), 'wt-empty-dir-'))
+      try {
+        const relocateInput = window.locator('#relocate-path-input')
+        await relocateInput.fill(emptyDir)
+        await window.getByRole('button', { name: 'Locate Moved Folder' }).click()
+        await expect(window.getByText(/No WritingTool workspace was found/)).toBeVisible()
+
+        // Pointing to the moved workspace recovers all prose
+        await relocateInput.fill(movedWorkspaceDir)
+        await window.getByRole('button', { name: 'Locate Moved Folder' }).click()
+      } finally {
+        rmSync(emptyDir, { recursive: true, force: true })
+      }
 
       await expect(window.getByRole('button', { name: 'Dashboard' })).toBeVisible()
       await window.getByText('Moved Chapter').first().click()
@@ -249,6 +261,18 @@ test.describe('Data safety E2E guarantees', () => {
     } finally {
       await app2.close()
       rmSync(movedWorkspaceDir, { recursive: true, force: true })
+    }
+
+    // After workspace is deleted, clicking "Run Full Setup" must open SetupWizard (no redirect loop)
+    const app3 = await launchElectron(userDataDir)
+    try {
+      const window = await app3.firstWindow()
+      await window.waitForLoadState('domcontentloaded')
+      await expect(window.getByText('Workspace folder not found')).toBeVisible()
+      await window.getByRole('button', { name: 'Run Full Setup' }).click()
+      await expect(window.getByText('Welcome to WritingTool')).toBeVisible()
+    } finally {
+      await app3.close()
     }
   })
 })
