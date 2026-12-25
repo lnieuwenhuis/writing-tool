@@ -70,9 +70,14 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   const safeDeadToken = deadToken.replace(/[^a-zA-Z0-9._-]/g, '_')
   const myRecToken = `${process.pid}-${randomUUID()}`
   let chainPath = `${lockPath}.recover.${safeDeadToken}`
+  const visitedChainPaths = new Set<string>()
   let acquiredRecovery = false
 
   for (let hop = 0; ; hop += 1) {
+    if (visitedChainPaths.has(chainPath)) {
+      return false
+    }
+    visitedChainPaths.add(chainPath)
     try {
       const recoverHandle = await fs.open(chainPath, 'wx', 0o600)
       try {
