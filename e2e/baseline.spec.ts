@@ -20,6 +20,8 @@ test.describe('WritingTool Electron smoke & baseline verification', () => {
   })
 
   test('completes setup wizard, creates series/book/chapter, writes prose, persists across relaunch, and navigates views', async () => {
+    expect(existsSync(appEntry), 'Run `npm run build` before `npm run test:e2e`').toBe(true)
+
     const launchApp = async (): Promise<Awaited<ReturnType<typeof electron.launch>>> =>
       electron.launch({
         args: [
@@ -113,15 +115,27 @@ test.describe('WritingTool Electron smoke & baseline verification', () => {
     }
 
     // Relaunch to verify persistence
+    const relaunchConsoleErrors: string[] = []
+    const relaunchPageErrors: string[] = []
     const relaunched = await launchApp()
     try {
       const window = await relaunched.firstWindow()
+      window.on('console', (msg) => {
+        if (msg.type() === 'error') {
+          relaunchConsoleErrors.push(msg.text())
+        }
+      })
+      window.on('pageerror', (err) => {
+        relaunchPageErrors.push(String(err))
+      })
       await window.waitForLoadState('domcontentloaded')
       await expect(window.getByRole('button', { name: 'Dashboard' })).toBeVisible()
       await window.getByText('Chapter 1: Harbor Storm').first().click()
       await expect(window.locator('.ProseMirror')).toContainText(
         'The storm broke over the harbor at dawn.'
       )
+      expect(relaunchPageErrors).toEqual([])
+      expect(relaunchConsoleErrors).toEqual([])
     } finally {
       await relaunched.close()
     }

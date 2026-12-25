@@ -13,6 +13,7 @@ files:
   - '!tests/*'
   - '!test-results/*'
   - '!playwright-report/*'
+  - '!coverage/*'
   - '!{vitest,playwright}.config.{js,ts,mjs,cjs}'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
