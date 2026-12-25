@@ -104,14 +104,25 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
         if (typeof parsedRec.pid === 'number' && isProcessAlive(parsedRec.pid)) {
           return false
         }
-        if (!parsedRec.token) {
-          return false
+        if (parsedRec.token) {
+          const safePrevRec = parsedRec.token.replace(/[^a-zA-Z0-9._-]/g, '_')
+          chainPath = `${lockPath}.recover.${safeDeadToken}.${safePrevRec}`
+          continue
         }
-        const safePrevRec = parsedRec.token.replace(/[^a-zA-Z0-9._-]/g, '_')
-        chainPath = `${lockPath}.recover.${safeDeadToken}.${safePrevRec}`
       } catch {
-        return false
+        // Fall through to age-based hop advance if the recovery file was left empty/corrupt by a mid-write crash.
       }
+
+      try {
+        const stat = await fs.stat(chainPath)
+        if (Date.now() - stat.mtimeMs > CORRUPT_LOCK_FALLBACK_AGE_MS) {
+          chainPath = `${lockPath}.recover.${safeDeadToken}.hop${hop + 1}`
+          continue
+        }
+      } catch {
+        // Ignore stat error and retry.
+      }
+      return false
     }
   }
 
