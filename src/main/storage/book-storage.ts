@@ -9,7 +9,7 @@ import {
   writeJsonAtomic
 } from './storage-engine'
 import { getBookDir, getBookFilePath, getBooksDir, getSeriesFilePath } from './path-utils'
-import { getSeries, updateSeries } from './series-storage'
+import { getSeries, writeSeriesUnlocked } from './series-storage'
 
 export async function listBooks(storagePath: string, seriesId: string): Promise<Book[]> {
   const booksDir = getBooksDir(storagePath, seriesId)
@@ -100,7 +100,7 @@ export async function createBook(storagePath: string, input: BookInput): Promise
   })
 }
 
-export async function updateBook(storagePath: string, book: Book): Promise<Book> {
+export async function writeBookUnlocked(storagePath: string, book: Book): Promise<Book> {
   const bookFilePath = getBookFilePath(storagePath, book.seriesId, book.id)
   const updated = {
     ...book,
@@ -108,6 +108,11 @@ export async function updateBook(storagePath: string, book: Book): Promise<Book>
   }
   await writeJsonAtomic(bookFilePath, updated)
   return updated
+}
+
+export async function updateBook(storagePath: string, book: Book): Promise<Book> {
+  const bookFilePath = getBookFilePath(storagePath, book.seriesId, book.id)
+  return withFileLock(bookFilePath, () => writeBookUnlocked(storagePath, book))
 }
 
 export async function reorderSeriesBooks(
@@ -118,6 +123,6 @@ export async function reorderSeriesBooks(
   const seriesFilePath = getSeriesFilePath(storagePath, seriesId)
   await withFileLock(seriesFilePath, async () => {
     const series = await getSeries(storagePath, seriesId)
-    await updateSeries(storagePath, { ...series, bookOrder })
+    await writeSeriesUnlocked(storagePath, { ...series, bookOrder })
   })
 }

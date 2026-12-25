@@ -10,7 +10,7 @@ import type {
 } from '@shared/types'
 import { calculateWordCount, normalizeSceneBeat } from '@shared/utils'
 import { fileExists, listJsonFiles, readJson, withFileLock, writeJsonAtomic } from './storage-engine'
-import { getBook, updateBook } from './book-storage'
+import { getBook, writeBookUnlocked } from './book-storage'
 import { getBookFilePath, getChapterFilePath, getChaptersDir } from './path-utils'
 import {
   computeChapterContentHash,
@@ -112,7 +112,7 @@ export async function createChapter(
     await writeJsonAtomic(chapterFilePath, nextChapter)
 
     if (!book.chapterOrder.includes(chapterId)) {
-      await updateBook(storagePath, {
+      await writeBookUnlocked(storagePath, {
         ...book,
         chapterOrder: [...book.chapterOrder, chapterId]
       })
@@ -147,16 +147,25 @@ export async function saveChapterWithConflictCheck(
   const chapterPath = getChapterFilePath(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
 
   return withFileLock(chapterPath, async () => {
-    const existing = (await fileExists(chapterPath))
-      ? normalizeChapter(await readJson<Chapter>(chapterPath))
-      : undefined
+    let existing: Chapter | undefined
+    if (await fileExists(chapterPath)) {
+      try {
+        existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+      } catch (error) {
+        if (!force) {
+          throw error
+        }
+        existing = undefined
+      }
+    }
     const previousWordCount = existing?.wordCount ?? 0
 
     const incomingNormalized = normalizeChapter(chapter)
     const incomingHash = computeChapterContentHash(incomingNormalized)
 
     if (!force && existing) {
-      const existingHash = existing.contentHash ?? computeChapterContentHash(existing)
+      // Always recompute hash from existing content so external edits without updating contentHash are caught.
+      const existingHash = computeChapterContentHash(existing)
       const revisionMismatch =
         expectedRevision !== undefined && (existing.revision ?? 0) !== expectedRevision
       const updatedAtMismatch =
@@ -224,6 +233,7 @@ export async function restoreChapterFromSnapshot(
     bookId: string
     chapterId: string
     snapshotId: string
+    unsavedCurrentChapter?: Chapter
   }
 ): Promise<ChapterRestoreResult> {
   const chapterPath = getChapterFilePath(
@@ -235,13 +245,22 @@ export async function restoreChapterFromSnapshot(
 
   return withFileLock(chapterPath, async () => {
     const snapshot = await getChapterSnapshot(storagePath, input.chapterId, input.snapshotId)
-    const current = (await fileExists(chapterPath))
-      ? normalizeChapter(await readJson<Chapter>(chapterPath))
-      : undefined
+    let currentOnDisk: Chapter | undefined
+    if (await fileExists(chapterPath)) {
+      try {
+        currentOnDisk = normalizeChapter(await readJson<Chapter>(chapterPath))
+      } catch {
+        currentOnDisk = undefined
+      }
+    }
+
+    const chapterToBackUp = input.unsavedCurrentChapter
+      ? normalizeChapter(input.unsavedCurrentChapter)
+      : currentOnDisk
 
     let preRestoreSnapshotId: string | undefined
-    if (current) {
-      const preRestore = await createChapterSnapshot(storagePath, current, 'pre-restore', {
+    if (chapterToBackUp) {
+      const preRestore = await createChapterSnapshot(storagePath, chapterToBackUp, 'pre-restore', {
         label: `Before restoring ${snapshot.label || snapshot.createdAt}`
       })
       preRestoreSnapshotId = preRestore?.id
@@ -252,9 +271,9 @@ export async function restoreChapterFromSnapshot(
       id: input.chapterId,
       seriesId: input.seriesId,
       bookId: input.bookId,
-      sortOrder: current?.sortOrder ?? snapshot.chapter.sortOrder,
-      createdAt: current?.createdAt ?? snapshot.chapter.createdAt,
-      revision: (current?.revision ?? snapshot.chapter.revision ?? 0) + 1,
+      sortOrder: currentOnDisk?.sortOrder ?? snapshot.chapter.sortOrder,
+      createdAt: currentOnDisk?.createdAt ?? snapshot.chapter.createdAt,
+      revision: (currentOnDisk?.revision ?? snapshot.chapter.revision ?? 0) + 1,
       updatedAt: new Date().toISOString()
     })
     restoredChapter.contentHash = computeChapterContentHash(restoredChapter)

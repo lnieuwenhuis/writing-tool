@@ -2,7 +2,7 @@ import type { AppSettings, BibleEntry, GoogleImportSummary } from '@shared/types
 import { extractText } from '@shared/utils'
 import { hasNodeType } from '@shared/editor/rich-text-extensions'
 import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/bible-storage'
-import { listChapters, updateChapter } from '../storage/chapter-storage'
+import { getChapter, listChapters, updateChapter } from '../storage/chapter-storage'
 import { listBooks } from '../storage/book-storage'
 import { listSeries } from '../storage/series-storage'
 import { readJson } from '../storage/storage-engine'
@@ -56,18 +56,20 @@ export async function syncImportedGoogleDocs(
 
         try {
           const html = await driveClient.exportDocAs(pointer.docId, 'text/html')
-          if (!shouldImportChapterContent(chapter, html)) {
+          // Re-read the latest chapter from disk after the network export so concurrent local edits aren't lost.
+          const latestChapter = await getChapter(storagePath, series.id, book.id, chapter.id)
+          if (!shouldImportChapterContent(latestChapter, html)) {
             continue
           }
 
-          await createChapterSnapshot(storagePath, chapter, 'pre-sync', {
+          await createChapterSnapshot(storagePath, latestChapter, 'pre-sync', {
             label: 'Before Google Docs import'
           })
 
           await updateChapter(storagePath, {
-            ...chapter,
+            ...latestChapter,
             content: htmlToTipTap(html),
-            notes: appendImportMarker(chapter.notes)
+            notes: appendImportMarker(latestChapter.notes ?? chapter.notes)
           })
           summary.chaptersImported += 1
         } catch (error) {

@@ -7,6 +7,7 @@ import { useAppStore } from '@renderer/stores/use-app-store'
 
 export function SetupWizard(): JSX.Element {
   const bootstrapPayload = useAppStore((state) => state.bootstrapPayload)
+  const error = useAppStore((state) => state.error)
   const completeSetup = useAppStore((state) => state.completeSetup)
   const bootstrapApp = useAppStore((state) => state.bootstrapApp)
   const [step, setStep] = useState(0)
@@ -68,6 +69,15 @@ export function SetupWizard(): JSX.Element {
           </div>
           <div>{step + 1} / 3</div>
         </div>
+
+        {error ? (
+          <div
+            role="alert"
+            className="mb-6 rounded-2xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger"
+          >
+            {error}
+          </div>
+        ) : null}
 
         {step === 0 ? (
           <div className="space-y-6">

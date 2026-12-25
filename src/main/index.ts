@@ -8,6 +8,7 @@ import { attachWindowStatePersistence, getSavedWindowState } from './window-stat
 import icon from '../../resources/icon.png?asset'
 
 const FLUSH_BEFORE_CLOSE_TIMEOUT_MS = 3000
+let isAppQuitting = false
 
 async function createWindow(): Promise<void> {
   const savedWindowState = await getSavedWindowState()
@@ -50,35 +51,35 @@ async function createWindow(): Promise<void> {
     event.preventDefault()
     flushInProgress = true
 
+    const onFlushDone = (replyEvent: Electron.IpcMainEvent): void => {
+      if (replyEvent.sender !== mainWindow.webContents) {
+        return
+      }
+      finishClose()
+    }
+
     const finishClose = (): void => {
       if (readyToClose) {
         return
       }
       readyToClose = true
       flushInProgress = false
+      clearTimeout(timeout)
+      ipcMain.removeListener('app:flush-complete', onFlushDone)
       if (!mainWindow.isDestroyed()) {
         mainWindow.close()
+      }
+      if (isAppQuitting) {
+        app.quit()
       }
     }
 
     const timeout = setTimeout(finishClose, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
-
-    const onFlushDone = (replyEvent: Electron.IpcMainEvent): void => {
-      if (replyEvent.sender !== mainWindow.webContents) {
-        return
-      }
-      clearTimeout(timeout)
-      ipcMain.removeListener('app:flush-complete', onFlushDone)
-      finishClose()
-    }
-
     ipcMain.on('app:flush-complete', onFlushDone)
 
     if (!mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('app:flush-before-close')
     } else {
-      clearTimeout(timeout)
-      ipcMain.removeListener('app:flush-complete', onFlushDone)
       finishClose()
     }
   })
@@ -124,6 +125,10 @@ app.whenReady().then(() => {
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  isAppQuitting = true
 })
 
 app.on('window-all-closed', () => {

@@ -7,6 +7,7 @@ export const api: RendererApi = {
     load: () => ipcRenderer.invoke('workspace:load'),
     initialize: (input) => ipcRenderer.invoke('workspace:initialize', input),
     relocate: (input) => ipcRenderer.invoke('workspace:relocate', input),
+    dismissWarnings: () => ipcRenderer.invoke('workspace:dismiss-warnings'),
     updateSettings: (settings) => ipcRenderer.invoke('workspace:update-settings', settings),
     pickFolder: (defaultPath) => ipcRenderer.invoke('workspace:pick-folder', defaultPath),
     rerunSetup: () => ipcRenderer.invoke('workspace:rerun-setup'),

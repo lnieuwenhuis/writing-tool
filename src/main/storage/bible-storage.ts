@@ -3,8 +3,8 @@ import { nanoid } from 'nanoid'
 import type { BibleEntry, BibleScope } from '@shared/types'
 import {
   ensureDir,
-  listDirectoryEntries,
   listJsonFiles,
+  listSubdirectories,
   readJson,
   removeFile,
   withFileLock,
@@ -144,13 +144,17 @@ async function findBibleEntryPath(
 
 async function listSeriesBibleFiles(storagePath: string, seriesId: string): Promise<string[]> {
   const bibleDir = getSeriesBibleDir(storagePath, seriesId)
-  const categoryFolders = await listDirectoryEntries(bibleDir)
+  const categoryFolders = await listSubdirectories(bibleDir)
   const files = await Promise.all(
     categoryFolders
       .filter((folder) => !folder.startsWith('.') && !folder.includes('..'))
-      .map((categoryFolder) =>
-        listJsonFiles(getSeriesBibleCategoryDir(storagePath, seriesId, categoryFolder))
-      )
+      .map(async (categoryFolder) => {
+        try {
+          return await listJsonFiles(getSeriesBibleCategoryDir(storagePath, seriesId, categoryFolder))
+        } catch {
+          return []
+        }
+      })
   )
   return files.flat()
 }

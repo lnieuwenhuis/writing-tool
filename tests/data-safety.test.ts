@@ -7,11 +7,12 @@ import {
   clearRecordedHealthIssues,
   getRecordedHealthIssues,
   readJson,
+  withFileLock,
   writeJsonAtomic
 } from '@main/storage/storage-engine'
 import { getChapterFilePath, getBibleEntryPath } from '@main/storage/path-utils'
-import { createSeries } from '@main/storage/series-storage'
-import { createBook, listBooks } from '@main/storage/book-storage'
+import { createSeries, listSeries } from '@main/storage/series-storage'
+import { createBook, listBooks, reorderSeriesBooks } from '@main/storage/book-storage'
 import {
   createChapter,
   getChapter,
@@ -75,12 +76,16 @@ describe('data safety & storage durability', () => {
     const fallbackResult = await readJson<{ ok: boolean }>(corruptPath, { ok: false })
     expect(fallbackResult).toEqual({ ok: false })
 
+    // Repeated reads of the same path must not create additional .corrupt backups (no quarantine storm).
+    const secondRead = await readJson<{ ok: boolean }>(corruptPath, { ok: false })
+    expect(secondRead).toEqual({ ok: false })
+
     const backups = readdirSync(storagePath).filter((name) => name.includes('.corrupt.'))
     expect(backups).toHaveLength(1)
     expect(readFileSync(join(storagePath, backups[0]), 'utf-8')).toBe('{ "broken": true, ')
 
     const issues = getRecordedHealthIssues()
-    expect(issues.length).toBeGreaterThanOrEqual(1)
+    expect(issues).toHaveLength(1)
     expect(issues[0].kind).toBe('corrupt-file')
     expect(issues[0].backupPath).toBe(join(storagePath, backups[0]))
   })
@@ -329,6 +334,129 @@ describe('data safety & storage durability', () => {
   it('rejects path traversal identifiers in storage path helpers', () => {
     expect(() => getChapterFilePath(storagePath, '../escape', 'book1', 'ch1')).toThrow()
     expect(() => getChapterFilePath(storagePath, 'series1', 'book1', '../../etc/passwd')).toThrow()
-    expect(() => getBibleEntryPath(storagePath, 'series', 'series1', undefined, '../bad', 'entry1')).toThrow()
+    expect(() =>
+      getBibleEntryPath(storagePath, 'series', 'series1', undefined, '../bad', 'entry1')
+    ).toThrow()
+  })
+
+  it('releases locks cleanly on rejection without unhandledRejection and avoids deadlock in reorderSeriesBooks', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      await expect(
+        withFileLock(join(storagePath, 'lock-test.json'), async () => {
+          throw new Error('simulated failure')
+        })
+      ).rejects.toThrow('simulated failure')
+
+      // Lock must still be usable after a failure
+      const next = await withFileLock(join(storagePath, 'lock-test.json'), async () => 'recovered')
+      expect(next).toBe('recovered')
+
+      // Allow microtask tick to confirm zero unhandled rejections
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 20))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    // reorderSeriesBooks must not deadlock on nested series file lock
+    const series = await createSeries(storagePath, { name: 'Reorder Saga' })
+    const b1 = await createBook(storagePath, { seriesId: series.id, title: 'First' })
+    const b2 = await createBook(storagePath, { seriesId: series.id, title: 'Second' })
+    await reorderSeriesBooks(storagePath, series.id, [b2.id, b1.id])
+    const reordered = await listBooks(storagePath, series.id)
+    expect(reordered.map((book) => book.id)).toEqual([b2.id, b1.id])
+  })
+
+  it('tolerates stray OS files and Drive conflict folders inside series and bible directories', async () => {
+    const series = await createSeries(storagePath, { name: 'Resilient Saga' })
+    writeFileSync(join(storagePath, 'series', series.id, 'bible', 'desktop.ini'), 'ignored', 'utf-8')
+    const conflictFolder = join(storagePath, 'series', series.id, 'bible', 'characters (1)')
+    const straySeriesFolder = join(storagePath, 'series', 'My Series (1)')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(conflictFolder, { recursive: true })
+    mkdirSync(straySeriesFolder, { recursive: true })
+
+    const seriesList = await listSeries(storagePath)
+    expect(seriesList.map((item) => item.id)).toEqual([series.id])
+
+    const bibleEntries = await listBibleEntries({
+      storagePath,
+      scope: 'series',
+      seriesId: series.id
+    })
+    expect(bibleEntries).toEqual([])
+  })
+
+  it('evicts auto snapshots before manual checkpoints when total snapshot limit is reached', async () => {
+    const series = await createSeries(storagePath, { name: 'Prune Test' })
+    const book = await createBook(storagePath, { seriesId: series.id, title: 'Book 1' })
+    const summary = await createChapter(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      title: 'Ch 1'
+    })
+    const chapter = await getChapter(storagePath, series.id, book.id, summary.id)
+
+    const manual = await createChapterSnapshot(
+      storagePath,
+      { ...chapter, content: docWithText('Important manual milestone.') },
+      'manual',
+      { label: 'Keep Me', maxAutoSnapshots: 5, maxTotalSnapshots: 3 }
+    )
+
+    for (let i = 1; i <= 4; i += 1) {
+      await createChapterSnapshot(
+        storagePath,
+        { ...chapter, content: docWithText(`Auto draft number ${i}`) },
+        'auto',
+        { minAutoIntervalMs: 0, minAutoWordDelta: 0, maxAutoSnapshots: 5, maxTotalSnapshots: 3 }
+      )
+    }
+
+    const remaining = await listChapterSnapshots(storagePath, summary.id)
+    expect(remaining).toHaveLength(3)
+    expect(remaining.some((snap) => snap.id === manual?.id)).toBe(true)
+  })
+
+  it('backs up unsaved in-memory edits into pre-restore snapshot when restoring an older version', async () => {
+    const series = await createSeries(storagePath, { name: 'Unsaved Restore' })
+    const book = await createBook(storagePath, { seriesId: series.id, title: 'Book 1' })
+    const summary = await createChapter(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      title: 'Ch 1'
+    })
+    const v1 = await getChapter(storagePath, series.id, book.id, summary.id)
+    const checkpoint = await createChapterSnapshot(
+      storagePath,
+      { ...v1, content: docWithText('Saved checkpoint text.') },
+      'manual',
+      { label: 'Saved CP' }
+    )
+
+    const restored = await restoreChapterFromSnapshot(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      chapterId: summary.id,
+      snapshotId: checkpoint!.id,
+      unsavedCurrentChapter: {
+        ...v1,
+        content: docWithText('Unsaved prose typed right before hitting restore.')
+      }
+    })
+
+    expect(restored.preRestoreSnapshotId).toBeTruthy()
+    const preRestoreSnap = await getChapterSnapshot(
+      storagePath,
+      summary.id,
+      restored.preRestoreSnapshotId!
+    )
+    expect(preRestoreSnap.wordCount).toBe(7)
   })
 })

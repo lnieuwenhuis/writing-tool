@@ -19,6 +19,7 @@ export async function getSavedWindowState(): Promise<{
 
 export function attachWindowStatePersistence(window: BrowserWindow): void {
   let saveTimer: NodeJS.Timeout | undefined
+  let closePersisted = false
 
   const persistNow = (): void => {
     if (window.isDestroyed()) {
@@ -54,6 +55,9 @@ export function attachWindowStatePersistence(window: BrowserWindow): void {
       clearTimeout(saveTimer)
       saveTimer = undefined
     }
-    persistNow()
+    if (!closePersisted) {
+      closePersisted = true
+      persistNow()
+    }
   })
 }

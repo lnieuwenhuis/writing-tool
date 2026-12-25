@@ -23,6 +23,7 @@ type ChapterUpdater = Partial<Chapter> | ((chapter: Chapter) => Chapter)
 
 let activeChapterSavePromise: Promise<boolean> | null = null
 let openChapterRequestSeq = 0
+let workspaceMutationVersion = 0
 
 export type CenterView =
   | { type: 'dashboard' }
@@ -154,6 +155,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   loadWorkspace: async () => {
+    const mutationVersionAtStart = workspaceMutationVersion
     set({ loadingWorkspace: true })
 
     try {
@@ -189,7 +191,11 @@ export const useAppStore = create<AppState>((set, get) => ({
               set({ currentChapter: refreshedChapter })
             }
           }
-        } else if (!get().isChapterDirty) {
+        } else if (
+          !get().isChapterDirty &&
+          workspaceMutationVersion === mutationVersionAtStart
+        ) {
+          // Only evict the active chapter if no local create/open mutation happened while this poll was in flight.
           set((state) => ({
             currentChapter: undefined,
             centerView:
@@ -268,11 +274,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   createSeries: async (name) => {
     try {
+      const saved = await get().saveCurrentChapter()
+      if (!saved) {
+        return
+      }
+      workspaceMutationVersion += 1
       const series = await window.api.series.create(name)
       set((state) => ({
         series: [...state.series, series].sort((left, right) => left.name.localeCompare(right.name)),
         selectedSeriesId: series.id,
         selectedBookId: undefined,
+        currentChapter: undefined,
         centerView: { type: 'dashboard' }
       }))
       await get().loadBibleEntries('series')
@@ -288,6 +300,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     try {
+      const saved = await get().saveCurrentChapter()
+      if (!saved) {
+        return
+      }
+      workspaceMutationVersion += 1
       const book = await window.api.books.create({
         seriesId: selectedSeriesId,
         title
@@ -295,6 +312,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((state) => ({
         books: [...state.books, book],
         selectedBookId: book.id,
+        currentChapter: undefined,
         centerView: { type: 'dashboard' }
       }))
       await get().loadBibleEntries(get().bibleScope)
@@ -315,6 +333,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         return
       }
 
+      workspaceMutationVersion += 1
       const chapter = await window.api.chapters.create({
         seriesId: selectedSeriesId,
         bookId: selectedBookId,
@@ -380,13 +399,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (get().currentChapter?.id !== chapterId) {
-      const saved = await get().saveCurrentChapter()
-      if (!saved) {
-        return
-      }
+    // If this chapter is already loaded in memory, just focus its view without wiping dirty edits or conflict state.
+    if (get().currentChapter?.id === chapterId) {
+      set({
+        centerView: { type: 'chapter', chapterId },
+        selectedSeriesId: chapterSummary.seriesId,
+        selectedBookId: chapterSummary.bookId
+      })
+      return
     }
 
+    const saved = await get().saveCurrentChapter()
+    if (!saved) {
+      return
+    }
+
+    workspaceMutationVersion += 1
     const requestSeq = ++openChapterRequestSeq
 
     try {
@@ -437,7 +465,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setCenterView: (view) => set({ centerView: view }),
+  setCenterView: (view) => {
+    const state = get()
+    if (
+      state.centerView.type === 'chapter' &&
+      view.type !== 'chapter' &&
+      state.isChapterDirty &&
+      !state.chapterConflict
+    ) {
+      void state.saveCurrentChapter()
+    }
+    set({ centerView: view })
+  },
 
   updateCurrentChapter: (updater) => {
     const currentChapter = get().currentChapter
@@ -502,12 +541,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({ saveState: 'saving', saveError: undefined, saveErrorChapterId: undefined })
 
+    // Capture signature of pre-reconciled store state so beat reconciliation never triggers an infinite save loop.
+    const snapshotSignature = getChapterSaveSignature(currentChapter)
     const reconciled = cloneChapterForSave({
       ...currentChapter,
       sceneBeats: reconcileSceneBeatsWithContent(currentChapter.sceneBeats, currentChapter.content),
       wordCount: calculateWordCount(currentChapter.content)
     })
-    const snapshotSignature = getChapterSaveSignature(reconciled)
+    workspaceMutationVersion += 1
 
     activeChapterSavePromise = (async (): Promise<boolean> => {
       try {
@@ -703,17 +744,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   restoreChapterSnapshot: async (snapshotId) => {
-    const currentChapter = get().currentChapter
+    if (activeChapterSavePromise) {
+      await activeChapterSavePromise
+    }
+
+    const { currentChapter, isChapterDirty } = get()
     if (!currentChapter) {
       return
     }
 
     try {
+      workspaceMutationVersion += 1
       const restored = await window.api.chapters.history.restore({
         seriesId: currentChapter.seriesId,
         bookId: currentChapter.bookId,
         chapterId: currentChapter.id,
-        snapshotId
+        snapshotId,
+        unsavedCurrentChapter: isChapterDirty ? cloneChapterForSave(currentChapter) : undefined
       })
 
       set((state) => ({
@@ -914,6 +961,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   rerunSetup: async () => {
     try {
+      const saved = await get().saveCurrentChapter()
+      if (!saved) {
+        return
+      }
       await window.api.workspace.rerunSetup()
       set({
         setupCompleted: false,
@@ -929,7 +980,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   dismissError: () => set({ error: undefined }),
   dismissSaveWarning: () => set({ saveWarning: undefined }),
-  dismissWorkspaceWarnings: () => set({ workspaceWarnings: [] })
+  dismissWorkspaceWarnings: () => {
+    set({ workspaceWarnings: [] })
+    void window.api.workspace.dismissWarnings().catch(() => undefined)
+  }
 }))
 
 function hydrateWorkspaceState(
@@ -963,7 +1017,7 @@ function hydrateWorkspaceState(
     setupCompleted: snapshot.settings.hasCompletedSetup,
     workspaceMissing: false,
     missingStoragePath: undefined,
-    workspaceWarnings: snapshot.warnings ?? previousState.workspaceWarnings,
+    workspaceWarnings: snapshot.warnings ?? [],
     centerView:
       previousState.centerView.type === 'settings'
         ? previousState.centerView

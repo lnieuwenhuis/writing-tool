@@ -10,6 +10,7 @@ import type {
 } from '@shared/types'
 import { detectGoogleDrive, getDetectedStoragePath } from './drive-detector'
 import {
+  clearRecordedHealthIssues,
   directoryExists,
   ensureDir,
   fileExists,
@@ -72,8 +73,16 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
     return undefined
   }
 
-  const settings = await readJson<AppSettings>(settingsPath)
-  return normalizeSettings(storagePath, settings)
+  try {
+    const settings = await readJson<AppSettings>(settingsPath)
+    return normalizeSettings(storagePath, settings)
+  } catch {
+    // readJson already quarantined the corrupt file into .corrupt.*.bak; recover with defaults
+    // so the user is never trapped in an unrecoverable setup loop.
+    const recovered = createDefaultSettings(storagePath)
+    await saveSettings(recovered)
+    return recovered
+  }
 }
 
 export function createDefaultSettings(storagePath: string): AppSettings {
@@ -124,6 +133,13 @@ export async function relocateWorkspace(input: SetupStorageInput): Promise<AppSe
     throw new Error(`Selected folder does not exist: ${resolved}`)
   }
 
+  if (!(await looksLikeWorkspaceRoot(resolved))) {
+    throw new Error(
+      `No WritingTool workspace was found in "${resolved}". Pick the moved WritingTool folder (or its parent), or run Full Setup to create a new workspace.`
+    )
+  }
+
+  clearRecordedHealthIssues()
   return initializeStorage({
     storagePath: resolved,
     manualStoragePath: input.manualStoragePath ?? true

@@ -50,8 +50,10 @@ export function ChapterHistoryModal({
       return
     }
 
-    if (!selectedSnapshotId && chapterSnapshots.length > 0) {
-      setSelectedSnapshotId(chapterSnapshots[0].id)
+    const stillExists =
+      selectedSnapshotId && chapterSnapshots.some((item) => item.id === selectedSnapshotId)
+    if (!stillExists) {
+      setSelectedSnapshotId(chapterSnapshots[0]?.id)
     }
   }, [open, chapterSnapshots, selectedSnapshotId])
 

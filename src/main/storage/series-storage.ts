@@ -17,8 +17,8 @@ export async function listSeries(storagePath: string): Promise<Series[]> {
     seriesIds
       .filter((id) => !id.startsWith('.'))
       .map(async (seriesId) => {
-        const filePath = getSeriesFilePath(storagePath, seriesId)
         try {
+          const filePath = getSeriesFilePath(storagePath, seriesId)
           return await readJson<Series>(filePath)
         } catch {
           return undefined
@@ -56,14 +56,17 @@ export async function createSeries(storagePath: string, input: SeriesInput): Pro
   return nextSeries
 }
 
+export async function writeSeriesUnlocked(storagePath: string, series: Series): Promise<Series> {
+  const filePath = getSeriesFilePath(storagePath, series.id)
+  const updated = {
+    ...series,
+    updatedAt: new Date().toISOString()
+  }
+  await writeJsonAtomic(filePath, updated)
+  return updated
+}
+
 export async function updateSeries(storagePath: string, series: Series): Promise<Series> {
   const filePath = getSeriesFilePath(storagePath, series.id)
-  return withFileLock(filePath, async () => {
-    const updated = {
-      ...series,
-      updatedAt: new Date().toISOString()
-    }
-    await writeJsonAtomic(filePath, updated)
-    return updated
-  })
+  return withFileLock(filePath, () => writeSeriesUnlocked(storagePath, series))
 }

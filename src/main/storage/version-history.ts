@@ -176,7 +176,13 @@ async function pruneSnapshotsUnlocked(
 
   const remaining = all.filter((item) => !toDelete.has(item.id))
   if (remaining.length > maxTotalSnapshots) {
-    for (const overflow of remaining.slice(maxTotalSnapshots)) {
+    // Evict disposable 'auto' snapshots first before ever touching manual/pre-restore/conflict checkpoints.
+    const excessCount = remaining.length - maxTotalSnapshots
+    const evictionOrder = [
+      ...remaining.filter((item) => item.reason === 'auto').reverse(),
+      ...remaining.filter((item) => item.reason !== 'auto').reverse()
+    ]
+    for (const overflow of evictionOrder.slice(0, excessCount)) {
       toDelete.add(overflow.id)
     }
   }

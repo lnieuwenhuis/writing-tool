@@ -3,18 +3,25 @@ import { promises as fs } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { WorkspaceHealthIssue } from '@shared/types'
 
-const activeLocks = new Map<string, Promise<unknown>>()
+const activeLocks = new Map<string, Promise<void>>()
 const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
+const quarantinedFileFingerprints = new Map<string, string>()
 
 export function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const normalizedKey = resolve(key)
   const previous = activeLocks.get(normalizedKey) ?? Promise.resolve()
-  const next = previous.then(fn, fn)
-  const tracked = next.finally(() => {
-    if (activeLocks.get(normalizedKey) === tracked) {
-      activeLocks.delete(normalizedKey)
-    }
-  })
+  const next = previous.then(fn)
+  // Attach a rejection sink so internal queue bookkeeping never emits an unhandledRejection.
+  const tracked = next
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      if (activeLocks.get(normalizedKey) === tracked) {
+        activeLocks.delete(normalizedKey)
+      }
+    })
   activeLocks.set(normalizedKey, tracked)
   return next
 }
@@ -28,7 +35,7 @@ export function clearRecordedHealthIssues(): void {
 }
 
 export function recordHealthIssue(issue: WorkspaceHealthIssue): void {
-  const key = `${issue.kind}:${issue.path ?? ''}:${issue.message}`
+  const key = `${issue.kind}:${issue.path ?? issue.message}`
   recordedHealthIssues.set(key, issue)
 }
 
@@ -54,29 +61,64 @@ export async function directoryExists(dirPath: string): Promise<boolean> {
   }
 }
 
-export async function quarantineCorruptFile(filePath: string, cause: unknown): Promise<string | undefined> {
+export async function quarantineCorruptFile(
+  filePath: string,
+  cause: unknown
+): Promise<string | undefined> {
+  const resolvedPath = resolve(filePath)
+  let fingerprint: string | undefined
+  try {
+    const stat = await fs.stat(resolvedPath)
+    fingerprint = `${stat.mtimeMs}:${stat.size}`
+    if (quarantinedFileFingerprints.get(resolvedPath) === fingerprint) {
+      return undefined
+    }
+  } catch {
+    // Proceed even if stat fails.
+  }
+
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
   const backupPath = `${filePath}.corrupt.${timestamp}.bak`
   try {
-    await fs.copyFile(filePath, backupPath)
+    // Move the corrupt file out of the .json path so repeated scans never re-quarantine it.
+    await fs.rename(filePath, backupPath)
+    if (fingerprint) {
+      quarantinedFileFingerprints.set(resolvedPath, fingerprint)
+    }
     recordHealthIssue({
       kind: 'corrupt-file',
       path: filePath,
       backupPath,
-      message: `Corrupt JSON detected in ${filePath}. A backup was preserved at ${backupPath}. (${
+      message: `Corrupt JSON detected in ${filePath}. It was moved to ${backupPath}. (${
         cause instanceof Error ? cause.message : String(cause)
       })`
     })
     return backupPath
   } catch {
-    recordHealthIssue({
-      kind: 'corrupt-file',
-      path: filePath,
-      message: `Corrupt JSON detected in ${filePath}: ${
-        cause instanceof Error ? cause.message : String(cause)
-      }`
-    })
-    return undefined
+    try {
+      await fs.copyFile(filePath, backupPath)
+      if (fingerprint) {
+        quarantinedFileFingerprints.set(resolvedPath, fingerprint)
+      }
+      recordHealthIssue({
+        kind: 'corrupt-file',
+        path: filePath,
+        backupPath,
+        message: `Corrupt JSON detected in ${filePath}. A backup was preserved at ${backupPath}. (${
+          cause instanceof Error ? cause.message : String(cause)
+        })`
+      })
+      return backupPath
+    } catch {
+      recordHealthIssue({
+        kind: 'corrupt-file',
+        path: filePath,
+        message: `Corrupt JSON detected in ${filePath}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`
+      })
+      return undefined
+    }
   }
 }
 

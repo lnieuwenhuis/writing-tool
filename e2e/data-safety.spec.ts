@@ -158,6 +158,15 @@ test.describe('Data safety E2E guarantees', () => {
       await expect(window.getByText('Baseline Checkpoint')).toBeVisible()
       await window.getByRole('button', { name: 'Close' }).click()
 
+      // Make a local edit FIRST (marks dirty & pauses background polling so test is 100% deterministic)
+      await editor.click()
+      await window.keyboard.type(' Local conflicting edit.')
+      await expect(window.getByText('Unsaved changes')).toBeVisible()
+
+      // Clicking the active chapter in sidebar while dirty must NOT wipe unsaved prose
+      await window.getByText('Chapter 1').first().click()
+      await expect(window.locator('.ProseMirror')).toContainText('Local conflicting edit.')
+
       // Simulate an external edit on disk (e.g. Google Drive sync or another device)
       const chapterPath = findFirstChapterJsonPath(workspaceDir)
       const diskJson = JSON.parse(readFileSync(chapterPath, 'utf-8')) as Record<string, unknown>
@@ -173,12 +182,9 @@ test.describe('Data safety E2E guarantees', () => {
         ]
       }
       diskJson.wordCount = 5
-      delete diskJson.contentHash
       writeFileSync(chapterPath, `${JSON.stringify(diskJson, null, 2)}\n`, 'utf-8')
 
-      // Make a conflicting local edit and press Ctrl+S
-      await editor.click()
-      await window.keyboard.type(' Local conflicting edit.')
+      // Press Ctrl+S -> conflict alert must appear and block silent overwrite
       await window.keyboard.press('Control+s')
 
       // Conflict alert must appear and block silent overwrite

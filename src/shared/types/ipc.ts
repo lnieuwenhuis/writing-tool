@@ -67,6 +67,7 @@ export interface RendererApi {
     load(): Promise<WorkspaceSnapshot>
     initialize(input: SetupStorageInput): Promise<WorkspaceSnapshot>
     relocate(input: SetupStorageInput): Promise<WorkspaceSnapshot>
+    dismissWarnings(): Promise<void>
     updateSettings(settings: AppSettings): Promise<AppSettings>
     pickFolder(defaultPath?: string): Promise<string | null>
     rerunSetup(): Promise<void>
@@ -102,12 +103,15 @@ export interface RendererApi {
         bookId: string
         chapterId: string
         label?: string
+        chapter?: Chapter
+        reason?: 'manual' | 'conflict-local'
       }): Promise<ChapterSnapshotSummary>
       restore(input: {
         seriesId: string
         bookId: string
         chapterId: string
         snapshotId: string
+        unsavedCurrentChapter?: Chapter
       }): Promise<ChapterRestoreResult>
     }
   }

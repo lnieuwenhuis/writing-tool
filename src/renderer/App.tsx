@@ -32,9 +32,26 @@ function App(): JSX.Element {
   useEffect(() => {
     const unsubscribe = window.lifecycleEvents?.onFlushBeforeClose(async () => {
       const state = useAppStore.getState()
-      if (state.isChapterDirty && state.currentChapter && !state.chapterConflict) {
-        await state.saveCurrentChapter()
+      if (!state.isChapterDirty || !state.currentChapter) {
+        return
       }
+
+      if (state.chapterConflict) {
+        // Never drop post-conflict edits on close: capture them into local version history.
+        await window.api.chapters.history
+          .createSnapshot({
+            seriesId: state.currentChapter.seriesId,
+            bookId: state.currentChapter.bookId,
+            chapterId: state.currentChapter.id,
+            chapter: state.currentChapter,
+            reason: 'conflict-local',
+            label: 'Unsaved post-conflict draft (on close)'
+          })
+          .catch(() => undefined)
+        return
+      }
+
+      await state.saveCurrentChapter()
     })
     return () => {
       unsubscribe?.()

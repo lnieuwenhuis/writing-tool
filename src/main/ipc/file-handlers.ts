@@ -36,6 +36,7 @@ import {
   updateBootstrapState
 } from '../storage/settings-storage'
 import { detectGoogleDrive } from '../storage/drive-detector'
+import { clearRecordedHealthIssues } from '../storage/storage-engine'
 import { loadWorkspaceSnapshot } from '../storage/workspace-storage'
 
 export function registerFileHandlers(ipcMain: IpcMain): void {
@@ -65,6 +66,10 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     const settings = await relocateWorkspace(input)
     const driveDetection = await detectGoogleDrive()
     return loadWorkspaceSnapshot(settings.storagePath, driveDetection, { seedFolders: true })
+  })
+
+  ipcMain.handle('workspace:dismiss-warnings', async () => {
+    clearRecordedHealthIssues()
   })
 
   ipcMain.handle('workspace:update-settings', async (_event, settings: AppSettings) => {
@@ -192,13 +197,27 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     'chapters:history:create-snapshot',
     async (
       _event,
-      input: { seriesId: string; bookId: string; chapterId: string; label?: string }
+      input: {
+        seriesId: string
+        bookId: string
+        chapterId: string
+        label?: string
+        chapter?: Chapter
+        reason?: 'manual' | 'conflict-local'
+      }
     ) => {
       const storagePath = await requireStoragePath()
-      const chapter = await getChapter(storagePath, input.seriesId, input.bookId, input.chapterId)
-      const snapshot = await createChapterSnapshot(storagePath, chapter, 'manual', {
-        label: input.label
-      })
+      const chapter =
+        input.chapter ??
+        (await getChapter(storagePath, input.seriesId, input.bookId, input.chapterId))
+      const snapshot = await createChapterSnapshot(
+        storagePath,
+        chapter,
+        input.reason ?? 'manual',
+        {
+          label: input.label
+        }
+      )
       if (!snapshot) {
         throw new Error('Failed to create chapter checkpoint')
       }
@@ -210,7 +229,13 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     'chapters:history:restore',
     async (
       _event,
-      input: { seriesId: string; bookId: string; chapterId: string; snapshotId: string }
+      input: {
+        seriesId: string
+        bookId: string
+        chapterId: string
+        snapshotId: string
+        unsavedCurrentChapter?: Chapter
+      }
     ) => {
       const storagePath = await requireStoragePath()
       return restoreChapterFromSnapshot(storagePath, input)
