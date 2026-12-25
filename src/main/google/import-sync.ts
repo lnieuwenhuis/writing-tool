@@ -47,7 +47,7 @@ export async function syncImportedGoogleDocs(
         }
 
         const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
-        if (!sourcePath) {
+        if (!sourcePath || !sourcePath.toLowerCase().endsWith('.gdoc')) {
           continue
         }
 
@@ -156,7 +156,7 @@ async function syncBibleScope(input: {
 
   for (const pointerEntry of pointerEntries) {
     const sourcePath = extractSourcePathFromFields(pointerEntry.fields)
-    if (!sourcePath) {
+    if (!sourcePath || !sourcePath.toLowerCase().endsWith('.gdoc')) {
       continue
     }
 

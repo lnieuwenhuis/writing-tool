@@ -27,6 +27,8 @@ interface FakeGoogleState {
   updatedDocs: Array<{ docId: string; body: string }>
   docsBatchUpdates: Array<{ docId: string; body: unknown }>
   failExportDocId?: string
+  omitRefreshTokenOnAuthCode?: boolean
+  userinfoEmail?: string
 }
 
 async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
@@ -62,8 +64,12 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
         res.setHeader('Content-Type', 'application/json')
         res.end(
           JSON.stringify({
-            access_token: 'initial-access-token-123',
-            refresh_token: 'initial-refresh-token-123',
+            access_token: state.omitRefreshTokenOnAuthCode
+              ? 'second-account-access-token'
+              : 'initial-access-token-123',
+            ...(state.omitRefreshTokenOnAuthCode
+              ? {}
+              : { refresh_token: 'initial-refresh-token-123' }),
             expires_in: 3600,
             token_type: 'Bearer',
             scope: GOOGLE_AUTH_SCOPES.join(' ')
@@ -75,7 +81,7 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       if (url.pathname === '/oauth2/v2/userinfo' && req.method === 'GET') {
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ email: 'fake-author@example.com' }))
+        res.end(JSON.stringify({ email: state.userinfoEmail ?? 'fake-author@example.com' }))
         return
       }
 
@@ -148,7 +154,7 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(4410, '127.0.0.1', () => resolve())
+    server.listen(0, '127.0.0.1', () => resolve())
   })
 
   const address = server.address() as AddressInfo
@@ -200,7 +206,7 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
         storagePath,
         { clientId: 'test-client-id', clientSecret: 'test-client-secret' },
         {
-          callbackPort: 4411,
+          callbackPort: 0,
           timeoutMs: 5000,
           endpoints,
           openAuthUrl: async (authUrl) => {
@@ -226,7 +232,7 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       storagePath,
       { clientId: 'test-client-id', clientSecret: 'test-client-secret' },
       {
-        callbackPort: 4412,
+        callbackPort: 0,
         timeoutMs: 5000,
         endpoints,
         openAuthUrl: async (authUrl) => {
@@ -268,12 +274,38 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       endpoints
     })
     await oauthClient.refreshAccessToken()
-    // Allow async 'tokens' listener saveGoogleSecrets to flush
-    await new Promise((resolve) => setTimeout(resolve, 100))
 
-    const refreshedSecrets = await readGoogleSecrets(storagePath)
+    const deadline = Date.now() + 3000
+    let refreshedSecrets = await readGoogleSecrets(storagePath)
+    while (refreshedSecrets.accessToken !== 'refreshed-access-token-456' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      refreshedSecrets = await readGoogleSecrets(storagePath)
+    }
     expect(refreshedSecrets.accessToken).toBe('refreshed-access-token-456')
     expect(refreshedSecrets.refreshToken).toBe('initial-refresh-token-123')
+
+    // Fresh reconnection without a refresh_token must replace stored credentials (never keep old account's refresh token)
+    fakeState.omitRefreshTokenOnAuthCode = true
+    fakeState.userinfoEmail = 'second-author@example.com'
+    const reconnectedAuth = await connectGoogleAccount(
+      storagePath,
+      { clientId: 'test-client-id', clientSecret: 'test-client-secret' },
+      {
+        callbackPort: 0,
+        timeoutMs: 5000,
+        endpoints,
+        openAuthUrl: async (authUrl) => {
+          const parsed = new URL(authUrl)
+          const redirectUri = parsed.searchParams.get('redirect_uri')!
+          const state = parsed.searchParams.get('state')!
+          await fetch(`${redirectUri}?code=second-code&state=${state}`)
+        }
+      }
+    )
+    expect(reconnectedAuth.email).toBe('second-author@example.com')
+    const replacedSecrets = await readGoogleSecrets(storagePath)
+    expect(replacedSecrets.accessToken).toBe('second-account-access-token')
+    expect(replacedSecrets.refreshToken).toBeUndefined()
   })
 
   it('imports chapters & bibles safely (pre-sync snapshot, HTML sanitization, .gdoc containment) and exports chapters + table styles', async () => {
@@ -281,7 +313,7 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       storagePath,
       { clientId: 'test-client-id', clientSecret: 'test-client-secret' },
       {
-        callbackPort: 4413,
+        callbackPort: 0,
         timeoutMs: 5000,
         endpoints,
         openAuthUrl: async (authUrl) => {

@@ -269,7 +269,12 @@ export function SettingsView(): JSX.Element {
                 />
               </Field>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
-                Connected: {googleAuth.connected ? `Yes${googleAuth.email ? ` (${googleAuth.email})` : ''}` : 'No'}
+                Connected:{' '}
+                {googleAuth.connected
+                  ? `Yes${googleAuth.email ? ` (${googleAuth.email})` : ''}`
+                  : googleAuth.clientId
+                    ? 'No (reconnect on this device to sync Google Docs)'
+                    : 'No'}
               </div>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
                 `.gdoc` files only contain document pointers. Actual prose import and bible parsing require this one-time Google connection.
@@ -313,6 +318,7 @@ export function SettingsView(): JSX.Element {
             variant="ghost"
             onClick={() => {
               setDraft(settings)
+              setClientSecretInput('')
               setHasLocalEdits(false)
             }}
           >

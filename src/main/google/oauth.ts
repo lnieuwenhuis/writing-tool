@@ -157,12 +157,18 @@ export async function connectGoogleAccount(
   })
   const userInfo = await oauth2.userinfo.get()
 
-  await saveGoogleSecrets(storagePath, {
-    clientSecret: effectiveClientSecret,
-    accessToken: tokenResponse.tokens.access_token ?? undefined,
-    refreshToken: tokenResponse.tokens.refresh_token ?? undefined,
-    expiryDate: tokenResponse.tokens.expiry_date ?? undefined
-  })
+  // Replace any previously stored credentials on fresh authorization so an old account's
+  // refresh token can never bleed into a newly connected account.
+  await saveGoogleSecrets(
+    storagePath,
+    {
+      clientSecret: effectiveClientSecret,
+      accessToken: tokenResponse.tokens.access_token ?? undefined,
+      refreshToken: tokenResponse.tokens.refresh_token ?? undefined,
+      expiryDate: tokenResponse.tokens.expiry_date ?? undefined
+    },
+    { replace: true }
+  )
 
   return stripGoogleSecrets({
     connected: true,

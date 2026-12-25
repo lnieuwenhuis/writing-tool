@@ -10,6 +10,7 @@ import type {
 } from '@shared/types'
 import {
   hasLegacyPlaintextSecrets,
+  isSecretStoreAvailable,
   readGoogleSecrets,
   saveGoogleSecrets,
   stripGoogleSecrets
@@ -81,44 +82,59 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
 
   try {
     const rawSettings = await readJson<AppSettings>(settingsPath)
-    let hasClientSecret = Boolean(rawSettings.googleAuth?.hasClientSecret)
+    let hasClientSecret = false
+    let hasLocalTokens = false
+    let migrationFailed = false
 
     if (hasLegacyPlaintextSecrets(rawSettings.googleAuth)) {
-      try {
-        const migrated = await saveGoogleSecrets(storagePath, {
-          clientSecret: rawSettings.googleAuth?.clientSecret,
-          accessToken: rawSettings.googleAuth?.accessToken,
-          refreshToken: rawSettings.googleAuth?.refreshToken,
-          expiryDate: rawSettings.googleAuth?.expiryDate
-        })
-        hasClientSecret = Boolean(migrated.clientSecret)
-        const sanitized = normalizeSettings(storagePath, {
-          ...rawSettings,
-          googleAuth: {
-            ...stripGoogleSecrets(rawSettings.googleAuth),
-            hasClientSecret
-          }
-        })
-        await withFileLock(settingsPath, async () => {
-          await writeJsonAtomic(settingsPath, sanitized)
-        })
-        return sanitized
-      } catch {
-        // If local secret store is unavailable (e.g. non-Electron unit test), still never leak secrets.
+      if (isSecretStoreAvailable()) {
+        // Propagate or preserve legacy credentials on migration failure so we never destroy the only saved copy.
+        try {
+          const migrated = await saveGoogleSecrets(storagePath, {
+            clientSecret: rawSettings.googleAuth?.clientSecret,
+            accessToken: rawSettings.googleAuth?.accessToken,
+            refreshToken: rawSettings.googleAuth?.refreshToken,
+            expiryDate: rawSettings.googleAuth?.expiryDate
+          })
+          hasClientSecret = Boolean(migrated.clientSecret)
+          hasLocalTokens = Boolean(migrated.accessToken || migrated.refreshToken)
+          const sanitized = normalizeSettings(storagePath, {
+            ...rawSettings,
+            googleAuth: {
+              ...stripGoogleSecrets(rawSettings.googleAuth),
+              connected: Boolean(rawSettings.googleAuth?.connected && hasLocalTokens),
+              hasClientSecret
+            }
+          })
+          await withFileLock(settingsPath, async () => {
+            await writeJsonAtomic(settingsPath, sanitized)
+          })
+          return sanitized
+        } catch (migrationError) {
+          migrationFailed = true
+          console.error(
+            'Failed to migrate legacy Google credentials to local secret store; preserving settings.json on disk.',
+            migrationError
+          )
+        }
       }
-    } else {
-      try {
-        const storedSecrets = await readGoogleSecrets(storagePath)
-        hasClientSecret = hasClientSecret || Boolean(storedSecrets.clientSecret)
-      } catch {
-        // Ignore when running outside Electron without a configured test secret store path.
-      }
+    } else if (isSecretStoreAvailable()) {
+      const storedSecrets = await readGoogleSecrets(storagePath)
+      hasClientSecret = Boolean(storedSecrets.clientSecret)
+      hasLocalTokens = Boolean(storedSecrets.accessToken || storedSecrets.refreshToken)
     }
+
+    const derivedConnected = migrationFailed
+      ? false
+      : isSecretStoreAvailable()
+        ? Boolean(rawSettings.googleAuth?.connected && hasLocalTokens)
+        : Boolean(rawSettings.googleAuth?.connected)
 
     return normalizeSettings(storagePath, {
       ...rawSettings,
       googleAuth: {
         ...stripGoogleSecrets(rawSettings.googleAuth),
+        connected: derivedConnected,
         hasClientSecret
       }
     })
@@ -144,34 +160,55 @@ export function createDefaultSettings(storagePath: string): AppSettings {
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
   const settingsPath = getSettingsPath(settings.storagePath)
-  let hasClientSecret = Boolean(settings.googleAuth?.hasClientSecret)
+  let hasClientSecret = false
+  let hasLocalTokens = false
 
   if (hasLegacyPlaintextSecrets(settings.googleAuth)) {
-    try {
-      const stored = await saveGoogleSecrets(settings.storagePath, {
-        clientSecret: settings.googleAuth?.clientSecret,
-        accessToken: settings.googleAuth?.accessToken,
-        refreshToken: settings.googleAuth?.refreshToken,
-        expiryDate: settings.googleAuth?.expiryDate
-      })
-      hasClientSecret = Boolean(stored.clientSecret)
-    } catch {
-      // Ignore if secret store is unavailable in non-Electron test context.
-    }
-  } else {
-    try {
-      const stored = await readGoogleSecrets(settings.storagePath)
-      hasClientSecret = hasClientSecret || Boolean(stored.clientSecret)
-    } catch {
-      // Ignore if secret store is unavailable in non-Electron test context.
-    }
+    // Fail closed if persisting supplied credentials into the local secret store fails.
+    const stored = await saveGoogleSecrets(settings.storagePath, {
+      clientSecret: settings.googleAuth?.clientSecret,
+      accessToken: settings.googleAuth?.accessToken,
+      refreshToken: settings.googleAuth?.refreshToken,
+      expiryDate: settings.googleAuth?.expiryDate
+    })
+    hasClientSecret = Boolean(stored.clientSecret)
+    hasLocalTokens = Boolean(stored.accessToken || stored.refreshToken)
+  } else if (isSecretStoreAvailable()) {
+    const stored = await readGoogleSecrets(settings.storagePath)
+    hasClientSecret = Boolean(stored.clientSecret)
+    hasLocalTokens = Boolean(stored.accessToken || stored.refreshToken)
   }
 
   return withFileLock(settingsPath, async () => {
+    // Never overwrite an unmigrated legacy settings.json on disk if its credentials haven't been saved locally yet.
+    if (await fileExists(settingsPath)) {
+      const existingRaw = await readJson<AppSettings>(settingsPath).catch(() => undefined)
+      if (existingRaw && hasLegacyPlaintextSecrets(existingRaw.googleAuth)) {
+        if (!isSecretStoreAvailable()) {
+          throw new Error(
+            'Cannot overwrite settings.json with unmigrated Google credentials while local secret store is unavailable'
+          )
+        }
+        const migrated = await saveGoogleSecrets(settings.storagePath, {
+          clientSecret: existingRaw.googleAuth?.clientSecret,
+          accessToken: existingRaw.googleAuth?.accessToken,
+          refreshToken: existingRaw.googleAuth?.refreshToken,
+          expiryDate: existingRaw.googleAuth?.expiryDate
+        })
+        hasClientSecret = Boolean(migrated.clientSecret)
+        hasLocalTokens = Boolean(migrated.accessToken || migrated.refreshToken)
+      }
+    }
+
+    const derivedConnected = isSecretStoreAvailable()
+      ? Boolean(settings.googleAuth?.connected && hasLocalTokens)
+      : Boolean(settings.googleAuth?.connected)
+
     const normalized = normalizeSettings(settings.storagePath, {
       ...settings,
       googleAuth: {
         ...stripGoogleSecrets(settings.googleAuth),
+        connected: derivedConnected,
         hasClientSecret
       }
     })

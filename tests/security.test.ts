@@ -13,6 +13,7 @@ import {
 import {
   validateBibleEntryInput,
   validateBookExportRequest,
+  validateBookSearchRequest,
   validateChapterSaveInput,
   validateGoogleConnectInput,
   validateSetupStorageInput
@@ -144,18 +145,42 @@ describe('Electron & IPC security hardening', () => {
         }
       })
     ).toThrow(/Invalid chapter status/)
+
+    // Temporarily empty draft titles must be allowed so autosave never fails while editing
+    const validEmptyTitle = validateChapterSaveInput({
+      chapter: {
+        id: 'c1',
+        bookId: 'b1',
+        seriesId: 's1',
+        title: '',
+        status: 'written',
+        content: { type: 'doc', content: [] }
+      }
+    })
+    expect(validEmptyTitle.chapter.title).toBe('')
+
+    // includeBible=false must be preserved instead of stripped
+    const searchReq = validateBookSearchRequest({
+      seriesId: 's1',
+      bookId: 'b1',
+      query: 'dragon',
+      includeBible: false
+    })
+    expect(searchReq.includeBible).toBe(false)
   })
 
-  it('sanitizes incoming HTML, escapes all attribute characters, and preserves non-BMP emojis', () => {
+  it('sanitizes incoming HTML without corrupting prose text, escapes all attribute characters, and preserves non-BMP emojis', () => {
     const dirtyHtml =
-      '<p onclick="alert(1)">Hello <script>evil()</script><iframe src="https://evil.example"></iframe><a href="javascript:alert(2)">world</a></p>'
+      '<p onclick="alert(1)">Rule one = two points. Once = twice. Hello <script>evil()</script><iframe src="https://evil.example"></iframe><a href="javascript:alert(2)">world</a></p>'
     const sanitized = sanitizeIncomingHtml(dirtyHtml)
     expect(sanitized).not.toContain('<script')
     expect(sanitized).not.toContain('<iframe')
     expect(sanitized).not.toContain('onclick')
     expect(sanitized).not.toContain('javascript:')
+    expect(sanitized).toContain('Rule one = two points. Once = twice.')
 
     const doc = htmlToTipTap(dirtyHtml)
+    expect(extractText(doc)).toContain('Rule one = two points. Once = twice.')
     expect(extractText(doc)).toContain('Hello')
     expect(extractText(doc)).toContain('world')
     expect(extractText(doc)).not.toContain('evil()')
@@ -220,5 +245,69 @@ describe('Electron & IPC security hardening', () => {
     expect(afterDisconnect.accessToken).toBeUndefined()
     expect(afterDisconnect.refreshToken).toBeUndefined()
     expect(afterDisconnect.clientSecret).toBe('super-secret-value')
+  })
+
+  it('reports disconnected when workspace is opened on a device without local credentials and preserves legacy credentials on migration failure', async () => {
+    // 1. Synced settings.json claims connected=true & hasClientSecret=true, but local device has no secret store entry
+    const settingsPath = join(storagePath, 'settings.json')
+    await fs.writeFile(
+      settingsPath,
+      JSON.stringify(
+        {
+          ...createDefaultSettings(storagePath),
+          googleAuth: {
+            connected: true,
+            email: 'author@example.com',
+            clientId: 'client-123',
+            hasClientSecret: true
+          }
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    )
+
+    const loaded = await loadSettings(storagePath)
+    expect(loaded?.googleAuth?.connected).toBe(false)
+    expect(loaded?.googleAuth?.hasClientSecret).toBe(false)
+
+    // 2. If migrating legacy plaintext credentials fails (e.g. secret store path points to a directory),
+    // legacy settings.json must NOT be wiped.
+    const legacyWorkspace = join(tempDir, 'LegacyWorkspace')
+    await fs.mkdir(legacyWorkspace, { recursive: true })
+    const legacySettingsPath = join(legacyWorkspace, 'settings.json')
+    await fs.writeFile(
+      legacySettingsPath,
+      JSON.stringify(
+        {
+          ...createDefaultSettings(legacyWorkspace),
+          googleAuth: {
+            connected: true,
+            clientId: 'client-legacy',
+            accessToken: 'only-copy-access-token',
+            refreshToken: 'only-copy-refresh-token'
+          }
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    )
+
+    // Point secret store to a directory path so write fails deterministically
+    const blockedSecretPath = join(tempDir, 'blocked-secret-dir')
+    await fs.mkdir(blockedSecretPath, { recursive: true })
+    setSecretStorePathForTests(blockedSecretPath)
+
+    const loadedFailed = await loadSettings(legacyWorkspace)
+    expect(loadedFailed?.googleAuth?.connected).toBe(false)
+    const stillOnDisk = await fs.readFile(legacySettingsPath, 'utf-8')
+    expect(stillOnDisk).toContain('only-copy-refresh-token')
+
+    // Subsequent saveSettings must fail closed rather than destroying unmigrated credentials
+    await expect(saveSettings(loadedFailed!)).rejects.toThrow()
+    const stillPreserved = await fs.readFile(legacySettingsPath, 'utf-8')
+    expect(stillPreserved).toContain('only-copy-refresh-token')
   })
 })

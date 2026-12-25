@@ -15,7 +15,10 @@ test.afterEach(() => {
   rmSync(tempUserDataDir, { recursive: true, force: true })
 })
 
-test('enforces Electron sandbox, contextIsolation, CSP, and IPC URL/input validation at runtime', async () => {
+// Note: Linux Docker/CI launches Electron with `--no-sandbox` for unprivileged container compatibility;
+// this test verifies configured BrowserWindow `sandbox: true` & `contextIsolation: true` preferences,
+// preload bridge isolation, CSP enforcement, and main-process IPC input/URL validation.
+test('configures Electron sandbox, contextIsolation, CSP, and enforces IPC URL/input validation', async () => {
   const electronApp = await electron.launch({
     args: [
       appEntry,

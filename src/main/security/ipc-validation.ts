@@ -221,7 +221,9 @@ export function validateBookSearchRequest(input: unknown): BookSearchRequest {
     query: assertNonEmptyString(obj.query, 'query', 1000),
     caseSensitive:
       obj.caseSensitive === undefined ? undefined : assertBoolean(obj.caseSensitive, 'caseSensitive'),
-    wholeWord: obj.wholeWord === undefined ? undefined : assertBoolean(obj.wholeWord, 'wholeWord')
+    wholeWord: obj.wholeWord === undefined ? undefined : assertBoolean(obj.wholeWord, 'wholeWord'),
+    includeBible:
+      obj.includeBible === undefined ? undefined : assertBoolean(obj.includeBible, 'includeBible')
   }
 }
 
@@ -299,7 +301,10 @@ export function validateChapterInput(input: unknown, label = 'Chapter'): Chapter
   assertSafeIdArg(obj.id, `${label}.id`)
   assertSafeIdArg(obj.bookId, `${label}.bookId`)
   assertSafeIdArg(obj.seriesId, `${label}.seriesId`)
-  assertNonEmptyString(obj.title, `${label}.title`, MAX_SHORT_TEXT_LEN)
+  // Allow temporarily empty chapter titles while the writer is editing so autosave never fails.
+  if (typeof obj.title !== 'string' || obj.title.length > MAX_SHORT_TEXT_LEN || obj.title.includes('\0')) {
+    throw new Error(`${label}.title must be a valid string`)
+  }
   if (typeof obj.status !== 'string' || !VALID_CHAPTER_STATUSES.has(obj.status as ChapterStatus)) {
     throw new Error(`Invalid chapter status: ${String(obj.status)}`)
   }

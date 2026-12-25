@@ -32,6 +32,10 @@ export function setSecretStorePathForTests(filePath: string | undefined): void {
   customSecretsFilePathForTests = filePath
 }
 
+export function isSecretStoreAvailable(): boolean {
+  return Boolean(customSecretsFilePathForTests || process.versions.electron)
+}
+
 function getSafeStorage(): SafeStorageLike | undefined {
   if (!process.versions.electron) {
     return undefined
