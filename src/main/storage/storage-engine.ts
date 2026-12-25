@@ -33,6 +33,9 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+const RECOVERY_TOMBSTONE_TTL_MS = 30_000
+const MAX_RECOVERY_HOPS = 5
+
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   let deadToken: string | undefined
   try {
@@ -60,40 +63,64 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
     }
   }
 
-  // Key the recovery lock on the specific dead lock token/fingerprint so two processes reading
-  // the same dead lock serialize cleanly, and a late breaker can never unlink a new live lock.
-  const safeToken = deadToken.replace(/[^a-zA-Z0-9._-]/g, '_')
-  const recoverPath = `${lockPath}.recover.${safeToken}`
-  try {
-    const recoverHandle = await fs.open(recoverPath, 'wx', 0o600)
+  // Strictly sequential O_EXCL recovery handoff chain:
+  // Tombstones are NEVER unlinked during recovery, so two processes reading the same dead
+  // recovery file can never unlink each other's newly acquired recovery lock. If a recoverer
+  // itself dies, the next live recoverer claims the unique next link keyed on the dead
+  // recoverer's UUID token. Old tombstones are garbage-collected by future lock holders.
+  const safeDeadToken = deadToken.replace(/[^a-zA-Z0-9._-]/g, '_')
+  const myRecToken = `${process.pid}-${randomUUID()}`
+  let chainPath = `${lockPath}.recover.${safeDeadToken}`
+  let acquiredRecovery = false
+
+  for (let hop = 0; hop < MAX_RECOVERY_HOPS; hop += 1) {
     try {
-      await recoverHandle.writeFile(
-        JSON.stringify({ pid: process.pid, targetToken: deadToken, createdAt: Date.now() }),
-        'utf-8'
-      )
-    } finally {
-      await recoverHandle.close().catch(() => undefined)
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'EEXIST') {
-      // If a prior recovery process itself crashed while holding this per-token recovery lock,
-      // remove the abandoned recovery lock once its PID is dead so the next attempt can recover.
+      const recoverHandle = await fs.open(chainPath, 'wx', 0o600)
       try {
-        const rawRec = await fs.readFile(recoverPath, 'utf-8')
-        const parsedRec = JSON.parse(rawRec) as { pid?: number }
-        if (typeof parsedRec.pid === 'number' && !isProcessAlive(parsedRec.pid)) {
-          await fs.unlink(recoverPath).catch(() => undefined)
+        await recoverHandle.writeFile(
+          JSON.stringify({
+            pid: process.pid,
+            token: myRecToken,
+            targetToken: deadToken,
+            createdAt: Date.now()
+          }),
+          'utf-8'
+        )
+      } finally {
+        await recoverHandle.close().catch(() => undefined)
+      }
+      acquiredRecovery = true
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'EEXIST') {
+        return false
+      }
+
+      // Inspect the holder of this recovery link without unlinking it.
+      try {
+        const rawRec = await fs.readFile(chainPath, 'utf-8')
+        const parsedRec = JSON.parse(rawRec) as { pid?: number; token?: string }
+        if (typeof parsedRec.pid === 'number' && isProcessAlive(parsedRec.pid)) {
+          return false
         }
+        if (!parsedRec.token) {
+          return false
+        }
+        const safePrevRec = parsedRec.token.replace(/[^a-zA-Z0-9._-]/g, '_')
+        chainPath = `${lockPath}.recover.${safeDeadToken}.${safePrevRec}`
       } catch {
-        // Ignore transient read error.
+        return false
       }
     }
+  }
+
+  if (!acquiredRecovery) {
     return false
   }
 
   try {
-    // Re-read lockPath under the per-token recovery lock and unlink ONLY if the exact same dead token is still there.
+    // Re-read lockPath as the unique authorized recoverer for deadToken and unlink ONLY if deadToken is still present.
     const raw = await fs.readFile(lockPath, 'utf-8')
     const parsed = JSON.parse(raw) as { pid?: number; token?: string }
     if (parsed.token !== deadToken) {
@@ -122,8 +149,27 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
       }
     }
     return false
-  } finally {
-    await fs.unlink(recoverPath).catch(() => undefined)
+  }
+}
+
+async function cleanupExpiredRecoveryTombstones(lockPath: string): Promise<void> {
+  try {
+    const dir = dirname(lockPath)
+    const prefix = `${lockPath.slice(dir.length + 1)}.recover.`
+    const entries = await fs.readdir(dir)
+    const now = Date.now()
+    for (const entry of entries) {
+      if (!entry.startsWith(prefix)) {
+        continue
+      }
+      const fullPath = join(dir, entry)
+      const stat = await fs.stat(fullPath).catch(() => undefined)
+      if (stat && now - stat.mtimeMs > RECOVERY_TOMBSTONE_TTL_MS) {
+        await fs.unlink(fullPath).catch(() => undefined)
+      }
+    }
+  } catch {
+    // Best-effort tombstone cleanup.
   }
 }
 
@@ -134,6 +180,7 @@ async function releaseOwnedLock(lockPath: string, expectedToken: string): Promis
     if (parsed.token !== expectedToken) {
       return
     }
+    await cleanupExpiredRecoveryTombstones(lockPath)
     await fs.unlink(lockPath).catch(() => undefined)
   } catch {
     // Lock already gone or unreadable; do not blindly unlink another writer's lock.

@@ -115,7 +115,11 @@ export async function exportChapterToSourceGoogleDoc(
     throw error
   }
 
-  let styleUpdateResult: { styled: boolean; postStyleDocsRevisionId?: string } = { styled: false }
+  let styleUpdateResult: {
+    styled: boolean
+    verifiedPreStyleBaseline?: boolean
+    postStyleDocsRevisionId?: string
+  } = { styled: false }
   try {
     styleUpdateResult = await syncTableBackgroundColors(
       pointer.docId,
@@ -138,10 +142,14 @@ export async function exportChapterToSourceGoogleDoc(
 
   // Persist the baseline produced strictly by our own write:
   // - If no Docs batchUpdate ran, use the revision returned directly by our Drive upload.
-  // - If Docs batchUpdate ran and returned a post-style Docs revision ID, fetch Drive metadata ONLY
-  //   after confirming via Docs API that no collaborator edited the document after our batchUpdate.
+  // - If Docs batchUpdate ran, ONLY accept the post-style Drive metadata when we verified an
+  //   uninterrupted Drive headRevisionId chain across upload -> Docs read -> Docs batchUpdate -> final read.
   let baselineMeta = styleUpdateResult.styled ? undefined : updatedRemoteMeta
-  if (styleUpdateResult.styled && styleUpdateResult.postStyleDocsRevisionId) {
+  if (
+    styleUpdateResult.styled &&
+    styleUpdateResult.verifiedPreStyleBaseline &&
+    styleUpdateResult.postStyleDocsRevisionId
+  ) {
     const candidateDriveMeta = await driveClient.getFileMetadata(pointer.docId).catch(() => undefined)
     const verifyDoc = await docsClient.getDocument(pointer.docId).catch(() => undefined)
     if (
@@ -258,7 +266,11 @@ async function syncTableBackgroundColors(
   docsClient: DocsClient,
   driveClient: DriveClient,
   expectedPostUploadMeta?: { headRevisionId?: string; modifiedTime?: string }
-): Promise<{ styled: boolean; postStyleDocsRevisionId?: string }> {
+): Promise<{
+  styled: boolean
+  verifiedPreStyleBaseline?: boolean
+  postStyleDocsRevisionId?: string
+}> {
   const fillPatches = collectTableFillPatches(content)
   if (fillPatches.length === 0) {
     return { styled: false }
@@ -273,17 +285,26 @@ async function syncTableBackgroundColors(
     return { styled: false }
   }
 
-  // Verify no collaborator edited the document between our Drive upload and this Docs read before styling.
-  if (expectedPostUploadMeta?.headRevisionId || expectedPostUploadMeta?.modifiedTime) {
+  // Strictly verify Drive headRevisionId (and re-read Docs revisionId) to prove no collaborator
+  // edited the document between Drive upload and our Docs read before styling.
+  let verifiedPreStyleBaseline = false
+  if (expectedPostUploadMeta?.headRevisionId) {
     const preStyleDriveMeta = await driveClient.getFileMetadata(documentId)
-    const revChanged =
-      Boolean(expectedPostUploadMeta.headRevisionId) &&
-      preStyleDriveMeta.headRevisionId !== expectedPostUploadMeta.headRevisionId
-    const mtimeChanged =
-      !expectedPostUploadMeta.headRevisionId &&
-      Boolean(expectedPostUploadMeta.modifiedTime) &&
-      preStyleDriveMeta.modifiedTime !== expectedPostUploadMeta.modifiedTime
-    if (revChanged || mtimeChanged) {
+    if (preStyleDriveMeta.headRevisionId !== expectedPostUploadMeta.headRevisionId) {
+      throw new Error(
+        'Remote Google Doc was modified by another editor before table styling could be applied.'
+      )
+    }
+    const postCheckDoc = await docsClient.getDocument(documentId)
+    if (!revisionId || postCheckDoc.revisionId !== revisionId) {
+      throw new Error(
+        'Remote Google Doc revision changed while preparing table styling.'
+      )
+    }
+    verifiedPreStyleBaseline = true
+  } else if (expectedPostUploadMeta?.modifiedTime) {
+    const preStyleDriveMeta = await driveClient.getFileMetadata(documentId)
+    if (preStyleDriveMeta.modifiedTime !== expectedPostUploadMeta.modifiedTime) {
       throw new Error(
         'Remote Google Doc was modified by another editor before table styling could be applied.'
       )
@@ -334,6 +355,7 @@ async function syncTableBackgroundColors(
   )
   return {
     styled: true,
+    verifiedPreStyleBaseline,
     postStyleDocsRevisionId: batchResult.requiredRevisionId
   }
 }
