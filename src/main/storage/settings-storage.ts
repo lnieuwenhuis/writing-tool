@@ -90,19 +90,25 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
       if (isSecretStoreAvailable()) {
         // Propagate or preserve legacy credentials on migration failure so we never destroy the only saved copy.
         try {
-          const migrated = await saveGoogleSecrets(storagePath, {
-            clientSecret: rawSettings.googleAuth?.clientSecret,
-            accessToken: rawSettings.googleAuth?.accessToken,
-            refreshToken: rawSettings.googleAuth?.refreshToken,
-            expiryDate: rawSettings.googleAuth?.expiryDate
-          })
-          hasClientSecret = Boolean(migrated.clientSecret)
-          hasLocalTokens = Boolean(migrated.accessToken || migrated.refreshToken)
+          const existingLocal = await readGoogleSecrets(storagePath)
+          const existingHasLocalTokens = Boolean(
+            existingLocal.accessToken || existingLocal.refreshToken
+          )
+          const effectiveSecrets = existingHasLocalTokens
+            ? existingLocal
+            : await saveGoogleSecrets(storagePath, {
+                clientSecret: rawSettings.googleAuth?.clientSecret,
+                accessToken: rawSettings.googleAuth?.accessToken,
+                refreshToken: rawSettings.googleAuth?.refreshToken,
+                expiryDate: rawSettings.googleAuth?.expiryDate
+              })
+          hasClientSecret = Boolean(effectiveSecrets.clientSecret)
+          hasLocalTokens = Boolean(effectiveSecrets.accessToken || effectiveSecrets.refreshToken)
           const sanitized = normalizeSettings(storagePath, {
             ...rawSettings,
             googleAuth: {
               ...stripGoogleSecrets(rawSettings.googleAuth),
-              connected: Boolean(rawSettings.googleAuth?.connected && hasLocalTokens),
+              connected: hasLocalTokens,
               hasClientSecret
             }
           })
@@ -185,7 +191,7 @@ export async function saveSettings(
   return withFileLock(settingsPath, async () => {
     // Never overwrite an unmigrated legacy settings.json on disk unless either migrated safely
     // or explicitly replaced by a fresh connect/disconnect action.
-    if (!options.skipLegacyMigration && (await fileExists(settingsPath))) {
+    if (!options.skipLegacyMigration) {
       let existingRaw: AppSettings | undefined
       try {
         existingRaw = await readJson<AppSettings>(settingsPath)
