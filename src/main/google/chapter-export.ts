@@ -115,8 +115,9 @@ export async function exportChapterToSourceGoogleDoc(
     throw error
   }
 
+  let styleUpdateResult: { styled: boolean; postStyleDocsRevisionId?: string } = { styled: false }
   try {
-    await syncTableBackgroundColors(pointer.docId, chapter.content, docsClient)
+    styleUpdateResult = await syncTableBackgroundColors(pointer.docId, chapter.content, docsClient)
   } catch (error) {
     if (isDocsPermissionError(error)) {
       warnExportOnce(
@@ -129,15 +130,30 @@ export async function exportChapterToSourceGoogleDoc(
     }
   }
 
-  // Persist ONLY the revision metadata returned directly by our own upload response — never perform a
-  // post-upload metadata fetch that could silently absorb a concurrent collaborator's later revision.
+  // Persist the baseline produced strictly by our own write:
+  // - If no Docs batchUpdate ran, use the revision returned directly by our Drive upload.
+  // - If Docs batchUpdate ran and returned a post-style Docs revision ID, fetch Drive metadata ONLY
+  //   after confirming via Docs API that no collaborator edited the document after our batchUpdate.
+  let baselineMeta = styleUpdateResult.styled ? undefined : updatedRemoteMeta
+  if (styleUpdateResult.styled && styleUpdateResult.postStyleDocsRevisionId) {
+    const candidateDriveMeta = await driveClient.getFileMetadata(pointer.docId).catch(() => undefined)
+    const verifyDoc = await docsClient.getDocument(pointer.docId).catch(() => undefined)
+    if (
+      candidateDriveMeta &&
+      verifyDoc?.revisionId &&
+      verifyDoc.revisionId === styleUpdateResult.postStyleDocsRevisionId
+    ) {
+      baselineMeta = candidateDriveMeta
+    }
+  }
+
   let updatedSummary: ChapterSummary | undefined
-  if (updatedRemoteMeta?.headRevisionId || updatedRemoteMeta?.modifiedTime) {
+  if (baselineMeta?.headRevisionId || baselineMeta?.modifiedTime) {
     updatedSummary = await patchChapterNotes(storagePath, {
       seriesId: chapter.seriesId,
       bookId: chapter.bookId,
       chapterId: chapter.id,
-      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', updatedRemoteMeta!)
+      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', baselineMeta!)
     }).catch(() => undefined)
   }
 
@@ -234,15 +250,19 @@ async function syncTableBackgroundColors(
   documentId: string,
   content: JSONContent,
   docsClient: DocsClient
-): Promise<void> {
+): Promise<{ styled: boolean; postStyleDocsRevisionId?: string }> {
   const fillPatches = collectTableFillPatches(content)
   if (fillPatches.length === 0) {
-    return
+    return { styled: false }
   }
 
-  const tableStartIndexes = await waitForDocumentTableStartIndexes(docsClient, documentId, highestTableIndex(fillPatches) + 1)
+  const { tableStartIndexes, revisionId } = await waitForDocumentTableStartIndexes(
+    docsClient,
+    documentId,
+    highestTableIndex(fillPatches) + 1
+  )
   if (tableStartIndexes.length === 0) {
-    return
+    return { styled: false }
   }
 
   const requests = fillPatches.reduce<docs_v1.Schema$Request[]>((result, patch) => {
@@ -262,16 +282,16 @@ async function syncTableBackgroundColors(
         },
         fields: 'backgroundColor,borderTop,borderRight,borderBottom,borderLeft',
         tableRange: {
-            tableCellLocation: {
-              tableStartLocation: {
-                index: tableStartIndex
-              },
-              rowIndex: patch.rowIndex,
-              columnIndex: patch.exportColumnIndex
+          tableCellLocation: {
+            tableStartLocation: {
+              index: tableStartIndex
             },
-            rowSpan: patch.rowSpan,
-            columnSpan: patch.columnSpan
-          }
+            rowIndex: patch.rowIndex,
+            columnIndex: patch.exportColumnIndex
+          },
+          rowSpan: patch.rowSpan,
+          columnSpan: patch.columnSpan
+        }
       }
     })
 
@@ -279,17 +299,25 @@ async function syncTableBackgroundColors(
   }, [])
 
   if (requests.length === 0) {
-    return
+    return { styled: false }
   }
 
-  await docsClient.batchUpdate(documentId, requests)
+  const batchResult = await docsClient.batchUpdate(
+    documentId,
+    requests,
+    revisionId ? { requiredRevisionId: revisionId } : undefined
+  )
+  return {
+    styled: true,
+    postStyleDocsRevisionId: batchResult.requiredRevisionId
+  }
 }
 
 async function waitForDocumentTableStartIndexes(
   docsClient: DocsClient,
   documentId: string,
   expectedTableCount: number
-): Promise<number[]> {
+): Promise<{ tableStartIndexes: number[]; revisionId?: string }> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     if (attempt > 0) {
       await delay(400)
@@ -298,12 +326,15 @@ async function waitForDocumentTableStartIndexes(
     const document = await docsClient.getDocument(documentId)
     const tableStartIndexes = collectDocumentTableStartIndexes(document)
     if (tableStartIndexes.length >= expectedTableCount) {
-      return tableStartIndexes
+      return { tableStartIndexes, revisionId: document.revisionId ?? undefined }
     }
   }
 
   const document = await docsClient.getDocument(documentId)
-  return collectDocumentTableStartIndexes(document)
+  return {
+    tableStartIndexes: collectDocumentTableStartIndexes(document),
+    revisionId: document.revisionId ?? undefined
+  }
 }
 
 function collectDocumentTableStartIndexes(document: docs_v1.Schema$Document): number[] {

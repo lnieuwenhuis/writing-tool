@@ -144,11 +144,13 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       const docsGetMatch = url.pathname.match(/^\/v1\/documents\/([^/:]+)$/)
       if (docsGetMatch && req.method === 'GET') {
         const docId = decodeURIComponent(docsGetMatch[1])
+        const rev = state.docRevisionById[docId] ?? 'rev-1'
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
         res.end(
           JSON.stringify({
             documentId: docId,
+            revisionId: `docs-${rev}`,
             body: {
               content: [
                 {
@@ -166,9 +168,18 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       if (docsBatchMatch && req.method === 'POST') {
         const docId = decodeURIComponent(docsBatchMatch[1])
         state.docsBatchUpdates.push({ docId, body: JSON.parse(rawBody) })
+        // Simulate real Google Docs behavior where batchUpdate advances the document revision.
+        const nextRev = `rev-styled-${state.docsBatchUpdates.length}`
+        state.docRevisionById[docId] = nextRev
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ documentId: docId, replies: [] }))
+        res.end(
+          JSON.stringify({
+            documentId: docId,
+            writeControl: { requiredRevisionId: `docs-${nextRev}` },
+            replies: []
+          })
+        )
         return
       }
 
@@ -494,14 +505,14 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       endpoints
     })
     expect(exported.exported).toBe(true)
-    expect(exported.updatedSummary?.notes).toContain('[google-doc-rev:rev-2]')
+    expect(exported.updatedSummary?.notes).toContain('[google-doc-rev:rev-styled-1]')
     expect(fakeState.updatedDocs).toHaveLength(1)
     expect(fakeState.updatedDocs[0].docId).toBe('doc-ch-1')
     expect(fakeState.updatedDocs[0].body).toContain('[Level Up!]')
     expect(fakeState.docsBatchUpdates).toHaveLength(1)
     expect(fakeState.docsBatchUpdates[0].docId).toBe('doc-ch-1')
 
-    // Consecutive export using the returned summary metadata succeeds without false conflict
+    // Consecutive export using the returned post-style summary metadata succeeds without false conflict
     const exportedSecondTime = await exportChapterToSourceGoogleDoc(
       storagePath,
       { ...chapterWithTable, ...exported.updatedSummary },
@@ -509,6 +520,7 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       { endpoints }
     )
     expect(exportedSecondTime.exported).toBe(true)
+    expect(exportedSecondTime.updatedSummary?.notes).toContain('[google-doc-rev:rev-styled-2]')
     expect(fakeState.updatedDocs).toHaveLength(2)
   })
 })

@@ -34,43 +34,58 @@ function isProcessAlive(pid: number): boolean {
 }
 
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
-  // Serialize stale-lock recovery with a short-lived exclusive recovery lock so two processes
-  // reading the same dead owner can never race and remove a freshly acquired live lock.
-  const recoverPath = `${lockPath}.recover`
+  let deadToken: string | undefined
+  try {
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
+    const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
+    if (!ownerDead || !parsed.token) {
+      return false
+    }
+    deadToken = parsed.token
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      return true
+    }
+    // Only consider an unreadable/truncated lockfile stale if it is genuinely old.
+    try {
+      const stat = await fs.stat(lockPath)
+      if (Date.now() - stat.mtimeMs <= CORRUPT_LOCK_FALLBACK_AGE_MS) {
+        return false
+      }
+      deadToken = `corrupt-${Math.floor(stat.mtimeMs)}-${stat.size}`
+    } catch {
+      return true
+    }
+  }
+
+  // Key the recovery lock on the specific dead lock token/fingerprint so two processes reading
+  // the same dead lock serialize cleanly, and a late breaker can never unlink a new live lock.
+  const safeToken = deadToken.replace(/[^a-zA-Z0-9._-]/g, '_')
+  const recoverPath = `${lockPath}.recover.${safeToken}`
   try {
     const recoverHandle = await fs.open(recoverPath, 'wx', 0o600)
     try {
       await recoverHandle.writeFile(
-        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        JSON.stringify({ pid: process.pid, targetToken: deadToken, createdAt: Date.now() }),
         'utf-8'
       )
     } finally {
       await recoverHandle.close().catch(() => undefined)
     }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    if (code === 'EEXIST') {
-      // Clean up an abandoned recovery lock only if its own PID is dead.
-      try {
-        const rawRec = await fs.readFile(recoverPath, 'utf-8')
-        const parsedRec = JSON.parse(rawRec) as { pid?: number }
-        if (typeof parsedRec.pid === 'number' && !isProcessAlive(parsedRec.pid)) {
-          await fs.unlink(recoverPath).catch(() => undefined)
-        }
-      } catch {
-        // Ignore transient read error.
-      }
-      return false
-    }
+  } catch {
     return false
   }
 
   try {
+    // Re-read lockPath under the per-token recovery lock and unlink ONLY if the exact same dead token is still there.
     const raw = await fs.readFile(lockPath, 'utf-8')
-    const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
-    const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
-    // Re-verified under the recovery lock: never break a lock owned by a live process.
-    if (!ownerDead) {
+    const parsed = JSON.parse(raw) as { pid?: number; token?: string }
+    if (parsed.token !== deadToken) {
+      return false
+    }
+    if (typeof parsed.pid === 'number' && isProcessAlive(parsed.pid)) {
       return false
     }
     await fs.unlink(lockPath).catch(() => undefined)
@@ -80,15 +95,17 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
     if (code === 'ENOENT') {
       return true
     }
-    // Only break an unreadable/truncated lockfile if it is genuinely old (not mid-write by another process).
-    try {
-      const stat = await fs.stat(lockPath)
-      if (Date.now() - stat.mtimeMs > CORRUPT_LOCK_FALLBACK_AGE_MS) {
-        await fs.unlink(lockPath).catch(() => undefined)
+    // Corrupt lockfile recovery path: verify the file's mtime/size fingerprint still matches before unlinking.
+    if (deadToken.startsWith('corrupt-')) {
+      try {
+        const stat = await fs.stat(lockPath)
+        if (`corrupt-${Math.floor(stat.mtimeMs)}-${stat.size}` === deadToken) {
+          await fs.unlink(lockPath).catch(() => undefined)
+          return true
+        }
+      } catch {
         return true
       }
-    } catch {
-      return true
     }
     return false
   } finally {
