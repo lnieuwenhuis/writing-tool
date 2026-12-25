@@ -27,6 +27,12 @@ export default defineConfig(
     }
   },
   {
+    files: ['**/*.{js,mjs,cjs}'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': 'off'
+    }
+  },
+  {
     files: ['**/*.{ts,tsx}'],
     plugins: {
       'react-hooks': eslintPluginReactHooks,
@@ -34,7 +40,9 @@ export default defineConfig(
     },
     rules: {
       ...eslintPluginReactHooks.configs.recommended.rules,
-      ...eslintPluginReactRefresh.configs.vite.rules
+      // React 18 codebase (not React Compiler); modal/form reset effects intentionally sync props/store state.
+      'react-hooks/set-state-in-effect': 'off',
+      'react-refresh/only-export-components': 'warn'
     }
   },
   eslintConfigPrettier

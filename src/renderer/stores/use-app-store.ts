@@ -1267,11 +1267,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 patch.googleAuth.connected ?? currentSettings.googleAuth?.connected ?? false,
               email: patch.googleAuth.email ?? currentSettings.googleAuth?.email,
               clientId: patch.googleAuth.clientId ?? currentSettings.googleAuth?.clientId,
-              clientSecret:
-                patch.googleAuth.clientSecret ?? currentSettings.googleAuth?.clientSecret,
-              accessToken: patch.googleAuth.accessToken ?? currentSettings.googleAuth?.accessToken,
-              refreshToken:
-                patch.googleAuth.refreshToken ?? currentSettings.googleAuth?.refreshToken,
+              hasClientSecret:
+                patch.googleAuth.hasClientSecret ?? currentSettings.googleAuth?.hasClientSecret,
               expiryDate: patch.googleAuth.expiryDate ?? currentSettings.googleAuth?.expiryDate,
               grantedScopes:
                 patch.googleAuth.grantedScopes ?? currentSettings.googleAuth?.grantedScopes

@@ -8,6 +8,13 @@ import type {
   LocalBootstrapState,
   SetupStorageInput
 } from '@shared/types'
+import {
+  hasLegacyPlaintextSecrets,
+  isSecretStoreAvailable,
+  readGoogleSecrets,
+  saveGoogleSecrets,
+  stripGoogleSecrets
+} from '../google/secret-store'
 import { detectGoogleDrive, getDetectedStoragePath } from './drive-detector'
 import {
   clearRecordedHealthIssues,
@@ -74,8 +81,69 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
   }
 
   try {
-    const settings = await readJson<AppSettings>(settingsPath)
-    return normalizeSettings(storagePath, settings)
+    const rawSettings = await readJson<AppSettings>(settingsPath)
+    let hasClientSecret = false
+    let hasLocalTokens = false
+    let migrationFailed = false
+
+    if (hasLegacyPlaintextSecrets(rawSettings.googleAuth)) {
+      if (isSecretStoreAvailable()) {
+        // Propagate or preserve legacy credentials on migration failure so we never destroy the only saved copy.
+        try {
+          const existingLocal = await readGoogleSecrets(storagePath)
+          const existingHasLocalTokens = Boolean(
+            existingLocal.accessToken || existingLocal.refreshToken
+          )
+          const effectiveSecrets = existingHasLocalTokens
+            ? existingLocal
+            : await saveGoogleSecrets(storagePath, {
+                clientSecret: rawSettings.googleAuth?.clientSecret,
+                accessToken: rawSettings.googleAuth?.accessToken,
+                refreshToken: rawSettings.googleAuth?.refreshToken,
+                expiryDate: rawSettings.googleAuth?.expiryDate
+              })
+          hasClientSecret = Boolean(effectiveSecrets.clientSecret)
+          hasLocalTokens = Boolean(effectiveSecrets.accessToken || effectiveSecrets.refreshToken)
+          const sanitized = normalizeSettings(storagePath, {
+            ...rawSettings,
+            googleAuth: {
+              ...stripGoogleSecrets(rawSettings.googleAuth),
+              connected: hasLocalTokens,
+              hasClientSecret
+            }
+          })
+          await withFileLock(settingsPath, async () => {
+            await writeJsonAtomic(settingsPath, sanitized)
+          })
+          return sanitized
+        } catch (migrationError) {
+          migrationFailed = true
+          console.error(
+            'Failed to migrate legacy Google credentials to local secret store; preserving settings.json on disk.',
+            migrationError
+          )
+        }
+      }
+    } else if (isSecretStoreAvailable()) {
+      const storedSecrets = await readGoogleSecrets(storagePath)
+      hasClientSecret = Boolean(storedSecrets.clientSecret)
+      hasLocalTokens = Boolean(storedSecrets.accessToken || storedSecrets.refreshToken)
+    }
+
+    const derivedConnected = migrationFailed
+      ? false
+      : isSecretStoreAvailable()
+        ? hasLocalTokens
+        : Boolean(rawSettings.googleAuth?.connected)
+
+    return normalizeSettings(storagePath, {
+      ...rawSettings,
+      googleAuth: {
+        ...stripGoogleSecrets(rawSettings.googleAuth),
+        connected: derivedConnected,
+        hasClientSecret
+      }
+    })
   } catch (error) {
     // Only replace settings with defaults on genuine JSON corruption (already quarantined by readJson).
     // Rethrow transient I/O/lock errors so valid settings are never overwritten.
@@ -96,10 +164,78 @@ export function createDefaultSettings(storagePath: string): AppSettings {
   }
 }
 
-export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+export async function saveSettings(
+  settings: AppSettings,
+  options: { skipLegacyMigration?: boolean } = {}
+): Promise<AppSettings> {
   const settingsPath = getSettingsPath(settings.storagePath)
+  let hasClientSecret = false
+  let hasLocalTokens = false
+
+  if (hasLegacyPlaintextSecrets(settings.googleAuth)) {
+    // Fail closed if persisting supplied credentials into the local secret store fails.
+    const stored = await saveGoogleSecrets(settings.storagePath, {
+      clientSecret: settings.googleAuth?.clientSecret,
+      accessToken: settings.googleAuth?.accessToken,
+      refreshToken: settings.googleAuth?.refreshToken,
+      expiryDate: settings.googleAuth?.expiryDate
+    })
+    hasClientSecret = Boolean(stored.clientSecret)
+    hasLocalTokens = Boolean(stored.accessToken || stored.refreshToken)
+  } else if (isSecretStoreAvailable()) {
+    const stored = await readGoogleSecrets(settings.storagePath)
+    hasClientSecret = Boolean(stored.clientSecret)
+    hasLocalTokens = Boolean(stored.accessToken || stored.refreshToken)
+  }
+
   return withFileLock(settingsPath, async () => {
-    const normalized = normalizeSettings(settings.storagePath, settings)
+    // Never overwrite an unmigrated legacy settings.json on disk unless either migrated safely
+    // or explicitly replaced by a fresh connect/disconnect action.
+    if (!options.skipLegacyMigration) {
+      let existingRaw: AppSettings | undefined
+      try {
+        existingRaw = await readJson<AppSettings>(settingsPath)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+          throw error
+        }
+      }
+
+      if (existingRaw && hasLegacyPlaintextSecrets(existingRaw.googleAuth)) {
+        if (!isSecretStoreAvailable()) {
+          throw new Error(
+            'Cannot overwrite settings.json with unmigrated Google credentials while local secret store is unavailable'
+          )
+        }
+        // Only migrate legacy credentials if this device has no fresher local tokens already saved.
+        if (!hasLocalTokens) {
+          const migrated = await saveGoogleSecrets(settings.storagePath, {
+            clientSecret: existingRaw.googleAuth?.clientSecret,
+            accessToken: existingRaw.googleAuth?.accessToken,
+            refreshToken: existingRaw.googleAuth?.refreshToken,
+            expiryDate: existingRaw.googleAuth?.expiryDate
+          })
+          hasClientSecret = Boolean(migrated.clientSecret)
+          hasLocalTokens = Boolean(migrated.accessToken || migrated.refreshToken)
+        }
+      }
+    }
+
+    // Derive connection status strictly from device-local tokens when the local secret store is active
+    // so saving settings on an unconnected second device never disables sync on the original device.
+    const derivedConnected = isSecretStoreAvailable()
+      ? hasLocalTokens
+      : Boolean(settings.googleAuth?.connected)
+
+    const normalized = normalizeSettings(settings.storagePath, {
+      ...settings,
+      googleAuth: {
+        ...stripGoogleSecrets(settings.googleAuth),
+        connected: derivedConnected,
+        hasClientSecret
+      }
+    })
     await writeJsonAtomic(settingsPath, normalized)
     return normalized
   })
@@ -233,16 +369,7 @@ function normalizeSettings(resolvedStoragePath: string, settings: AppSettings): 
     ...settings,
     // Always keep storagePath aligned with the actual directory it was loaded from (handles moved folders cleanly).
     storagePath: resolvedStoragePath,
-    googleAuth: {
-      connected: settings.googleAuth?.connected ?? false,
-      email: settings.googleAuth?.email,
-      clientId: settings.googleAuth?.clientId,
-      clientSecret: settings.googleAuth?.clientSecret,
-      accessToken: settings.googleAuth?.accessToken,
-      refreshToken: settings.googleAuth?.refreshToken,
-      expiryDate: settings.googleAuth?.expiryDate,
-      grantedScopes: settings.googleAuth?.grantedScopes
-    }
+    googleAuth: stripGoogleSecrets(settings.googleAuth)
   }
 }
 

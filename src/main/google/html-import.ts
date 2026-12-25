@@ -43,6 +43,16 @@ function stripTags(html: string): string {
     .replace(/<[^>]+>/g, '')
 }
 
+function safeFromCodePoint(codePoint: number): string {
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+    return ''
+  }
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+    return ''
+  }
+  return String.fromCodePoint(codePoint)
+}
+
 function decodeHtmlEntities(value: string): string {
   return value
     .replace(/&nbsp;/gi, ' ')
@@ -53,6 +63,6 @@ function decodeHtmlEntities(value: string): string {
     .replace(/&#39;/gi, "'")
     .replace(/&#x27;/gi, "'")
     .replace(/&#x2F;/gi, '/')
-    .replace(/&#(\d+);/g, (_match, code) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_match, code) => safeFromCodePoint(Number.parseInt(code, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => safeFromCodePoint(Number.parseInt(code, 16)))
 }

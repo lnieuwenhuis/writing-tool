@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 import { api } from './api'
 
 const menuEvents = {
@@ -46,24 +45,10 @@ const lifecycleEvents = {
   }
 }
 
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-    contextBridge.exposeInMainWorld('menuEvents', menuEvents)
-    contextBridge.exposeInMainWorld('lifecycleEvents', lifecycleEvents)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  const targetWindow = window as unknown as typeof globalThis & {
-    electron: typeof electronAPI
-    api: typeof api
-    menuEvents: typeof menuEvents
-    lifecycleEvents: typeof lifecycleEvents
-  }
-  targetWindow.electron = electronAPI
-  targetWindow.api = api
-  targetWindow.menuEvents = menuEvents
-  targetWindow.lifecycleEvents = lifecycleEvents
+if (!process.contextIsolated) {
+  throw new Error('WritingTool requires Electron contextIsolation to be enabled')
 }
+
+contextBridge.exposeInMainWorld('api', api)
+contextBridge.exposeInMainWorld('menuEvents', menuEvents)
+contextBridge.exposeInMainWorld('lifecycleEvents', lifecycleEvents)

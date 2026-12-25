@@ -7,25 +7,27 @@ import { listBooks } from '../storage/book-storage'
 import { listSeries } from '../storage/series-storage'
 import { readExternalJson } from '../storage/storage-engine'
 import { createChapterSnapshot } from '../storage/version-history'
+import { isGdocPathWithinLibrary } from '../security/url-validation'
 import { DriveClient } from './drive-client'
 import { htmlToTipTap } from './docs-converter'
 import { htmlToStructuredText } from './html-import'
-import { buildConnectedOAuthClient } from './oauth'
+import { buildConnectedOAuthClient, type GoogleEndpointsConfig } from './oauth'
 import { parseBibleMarkdown } from './bible-parser'
 
 const HTML_FIDELITY_MARKER = '[google-import-html-v2]'
 
 export async function syncImportedGoogleDocs(
   storagePath: string,
-  settings: AppSettings
+  settings: AppSettings,
+  options: { endpoints?: GoogleEndpointsConfig } = {}
 ): Promise<GoogleImportSummary> {
   const googleAuth = settings.googleAuth
   if (!googleAuth?.connected || !googleAuth.clientId) {
     throw new Error('Google Docs sync requires a connected Google account')
   }
 
-  const oauthClient = buildConnectedOAuthClient(googleAuth)
-  const driveClient = new DriveClient(oauthClient)
+  const oauthClient = await buildConnectedOAuthClient(storagePath, googleAuth, options)
+  const driveClient = new DriveClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
   const summary: GoogleImportSummary = {
     chaptersImported: 0,
     bibleEntriesUpserted: 0,
@@ -45,11 +47,18 @@ export async function syncImportedGoogleDocs(
         }
 
         const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
-        if (!sourcePath) {
+        if (!sourcePath || !sourcePath.toLowerCase().endsWith('.gdoc')) {
           continue
         }
 
-        const pointer = await readGoogleDocPointer(sourcePath)
+        if (!isGdocPathWithinLibrary(storagePath, sourcePath)) {
+          summary.warnings?.push(
+            `Skipped chapter "${chapter.title}": .gdoc source path is outside the workspace library`
+          )
+          continue
+        }
+
+        const pointer = await readGoogleDocPointer(storagePath, sourcePath)
         if (!pointer.docId) {
           continue
         }
@@ -147,11 +156,18 @@ async function syncBibleScope(input: {
 
   for (const pointerEntry of pointerEntries) {
     const sourcePath = extractSourcePathFromFields(pointerEntry.fields)
-    if (!sourcePath) {
+    if (!sourcePath || !sourcePath.toLowerCase().endsWith('.gdoc')) {
       continue
     }
 
-    const pointer = await readGoogleDocPointer(sourcePath)
+    if (!isGdocPathWithinLibrary(input.storagePath, sourcePath)) {
+      warnings.push(
+        `Skipped bible "${pointerEntry.name}": .gdoc source path is outside the workspace library`
+      )
+      continue
+    }
+
+    const pointer = await readGoogleDocPointer(input.storagePath, sourcePath)
     if (!pointer.docId) {
       continue
     }
@@ -227,12 +243,13 @@ function extractSourcePathFromFields(fields: BibleEntry['fields']): string | und
 }
 
 async function readGoogleDocPointer(
+  storagePath: string,
   filePath: string
 ): Promise<{
   docId?: string
   resourceKey?: string
 }> {
-  if (!filePath.endsWith('.gdoc')) {
+  if (!isGdocPathWithinLibrary(storagePath, filePath)) {
     return {}
   }
 
