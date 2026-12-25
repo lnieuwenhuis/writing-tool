@@ -69,11 +69,15 @@ export async function writeSeriesUnlocked(storagePath: string, series: Series): 
 export async function updateSeries(storagePath: string, series: Series): Promise<Series> {
   const filePath = getSeriesFilePath(storagePath, series.id)
   return withFileLock(filePath, async () => {
-    // Always preserve authoritative on-disk bookOrder; order mutations use createBook/reorderSeriesBooks.
+    // Always preserve authoritative on-disk bookOrder; propagate unexpected read errors instead of clobbering.
     let latestOnDisk: Series | undefined
     try {
       latestOnDisk = await getSeries(storagePath, series.id)
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT') {
+        throw error
+      }
       latestOnDisk = undefined
     }
     return writeSeriesUnlocked(storagePath, {

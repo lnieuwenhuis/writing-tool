@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorState } from '@tiptap/pm/state'
 import Placeholder from '@tiptap/extension-placeholder'
 import CharacterCount from '@tiptap/extension-character-count'
 import { nanoid } from 'nanoid'
@@ -66,6 +67,7 @@ export function ChapterEditor(): JSX.Element {
 
 function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter }): JSX.Element {
   const isChapterDirty = useAppStore((state) => state.isChapterDirty)
+  const authoritativeContentVersion = useAppStore((state) => state.authoritativeContentVersion)
   const recentSessions = useAppStore((state) => state.recentSessions)
   const settings = useAppStore((state) => state.settings)
   const saveState = useAppStore((state) => state.saveState)
@@ -141,30 +143,81 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     }
   })
 
+  const lastAppliedAuthVersionRef = useRef<number>(authoritativeContentVersion)
+  const dirtyMaxWaitTimerRef = useRef<number | null>(null)
+
   useEffect(() => {
-    if (!editor || isChapterDirty) {
+    if (!editor) {
       return
     }
+
+    const authReplaced = lastAppliedAuthVersionRef.current !== authoritativeContentVersion
+    if (!authReplaced && isChapterDirty) {
+      return
+    }
+
+    lastAppliedAuthVersionRef.current = authoritativeContentVersion
 
     const nextContent = currentChapter.content ?? EMPTY_DOC
-    if (JSON.stringify(editor.getJSON()) === JSON.stringify(nextContent)) {
+    if (!authReplaced && JSON.stringify(editor.getJSON()) === JSON.stringify(nextContent)) {
       return
     }
 
-    editor.commands.setContent(nextContent, false)
-  }, [chapterContentKey, currentChapter.id, editor, isChapterDirty])
+    // Authoritative replacements (restore, conflict load, book-wide replace, external disk refresh)
+    // rebuild ProseMirror EditorState so Undo can never revert the replacement or erase prior typing.
+    const nextDoc = editor.schema.nodeFromJSON(nextContent)
+    const freshState = EditorState.create({
+      doc: nextDoc,
+      plugins: editor.state.plugins
+    })
+    editor.view.updateState(freshState)
+  }, [authoritativeContentVersion, chapterContentKey, currentChapter.id, editor, isChapterDirty])
 
   useEffect(() => {
     if (!settings || !isChapterDirty || saveState === 'conflict' || saveState === 'error') {
+      if (dirtyMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(dirtyMaxWaitTimerRef.current)
+        dirtyMaxWaitTimerRef.current = null
+      }
       return
     }
 
-    const timeout = window.setTimeout(() => {
+    // Idle debounce saves after the configured pause...
+    const idleTimeout = window.setTimeout(() => {
+      if (dirtyMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(dirtyMaxWaitTimerRef.current)
+        dirtyMaxWaitTimerRef.current = null
+      }
       void saveCurrentChapter()
     }, settings.autoSaveIntervalMs)
 
-    return () => window.clearTimeout(timeout)
+    // ...while max-wait guarantees periodic saves even during continuous uninterrupted typing.
+    if (dirtyMaxWaitTimerRef.current === null) {
+      const maxWaitMs = Math.max(settings.autoSaveIntervalMs * 4, 15_000)
+      dirtyMaxWaitTimerRef.current = window.setTimeout(() => {
+        dirtyMaxWaitTimerRef.current = null
+        const latest = useAppStore.getState()
+        if (
+          latest.isChapterDirty &&
+          latest.saveState !== 'conflict' &&
+          latest.saveState !== 'error'
+        ) {
+          void latest.saveCurrentChapter()
+        }
+      }, maxWaitMs)
+    }
+
+    return () => window.clearTimeout(idleTimeout)
   }, [currentChapter, isChapterDirty, saveCurrentChapter, saveState, settings])
+
+  useEffect(() => {
+    return () => {
+      if (dirtyMaxWaitTimerRef.current !== null) {
+        window.clearTimeout(dirtyMaxWaitTimerRef.current)
+        dirtyMaxWaitTimerRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const onBlur = (): void => {
@@ -735,10 +788,14 @@ function findMatchesInEditor(
   caseSensitive: boolean
 ): EditorMatchRange[] {
   const results: EditorMatchRange[] = []
-  const needle = caseSensitive ? query : query.toLowerCase()
-  if (!needle) {
+  if (!query) {
     return results
   }
+
+  // Match directly against original blockText with Unicode-aware RegExp so case-folding expansions
+  // (e.g. Turkish "İ" -> "i\u0307") never shift character offsets out of sync with posMap.
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const regex = new RegExp(escaped, caseSensitive ? 'gu' : 'giu')
 
   // Search across contiguous text runs inside each textblock so matches spanning bold/italic marks are found.
   editor.state.doc.descendants((node, pos) => {
@@ -762,19 +819,18 @@ function findMatchesInEditor(
       }
     })
 
-    const haystack = caseSensitive ? blockText : blockText.toLowerCase()
-    let searchFrom = 0
-    while (searchFrom < haystack.length) {
-      const idx = haystack.indexOf(needle, searchFrom)
-      if (idx === -1) {
-        break
+    regex.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = regex.exec(blockText)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1
+        continue
       }
-      const from = posMap[idx]
-      const lastPos = posMap[idx + needle.length - 1]
+      const from = posMap[match.index]
+      const lastPos = posMap[match.index + match[0].length - 1]
       if (from >= 0 && lastPos >= 0) {
         results.push({ from, to: lastPos + 1 })
       }
-      searchFrom = idx + needle.length
     }
 
     return false

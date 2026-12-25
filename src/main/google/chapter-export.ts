@@ -1,4 +1,5 @@
-import type { AppSettings, Chapter } from '@shared/types'
+import type { AppSettings, Chapter, ChapterSummary } from '@shared/types'
+import { extractText } from '@shared/utils'
 import type { JSONContent } from '@tiptap/core'
 import type { docs_v1 } from 'googleapis'
 import { isGdocPathWithinLibrary } from '../security/url-validation'
@@ -6,6 +7,7 @@ import { DriveClient } from './drive-client'
 import { DocsClient } from './docs-client'
 import { tipTapToGoogleDocsHtml } from './docs-converter'
 import { buildConnectedOAuthClient, type GoogleEndpointsConfig } from './oauth'
+import { patchChapterNotes } from '../storage/chapter-storage'
 import { readExternalJson } from '../storage/storage-engine'
 
 const REQUIRED_EXPORT_SCOPES = [
@@ -13,22 +15,39 @@ const REQUIRED_EXPORT_SCOPES = [
   'https://www.googleapis.com/auth/documents'
 ] as const
 
+export const GOOGLE_IMPORT_PENDING_MARKER = '[google-import-pending]'
+export const GOOGLE_DOC_REV_PREFIX = '[google-doc-rev:'
+export const GOOGLE_DOC_MTIME_PREFIX = '[google-doc-mtime:'
+
 const reportedExportWarnings = new Set<string>()
+
+export interface GoogleExportOutcome {
+  exported: boolean
+  updatedSummary?: ChapterSummary
+}
 
 export async function exportChapterToSourceGoogleDoc(
   storagePath: string,
   chapter: Chapter,
   settings: AppSettings,
   options: { endpoints?: GoogleEndpointsConfig } = {}
-): Promise<boolean> {
+): Promise<GoogleExportOutcome> {
   const googleAuth = settings.googleAuth
   if (!googleAuth?.connected || !googleAuth.clientId) {
-    return false
+    return { exported: false }
   }
 
   const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
   if (!sourcePath || !isGdocPathWithinLibrary(storagePath, sourcePath)) {
-    return false
+    return { exported: false }
+  }
+
+  // Never overwrite an original Google Doc from an unimported placeholder or an empty draft.
+  if (chapter.notes?.includes(GOOGLE_IMPORT_PENDING_MARKER)) {
+    return { exported: false }
+  }
+  if (!extractText(chapter.content).trim()) {
+    return { exported: false }
   }
 
   if (!hasRequiredExportScopes(googleAuth.grantedScopes)) {
@@ -36,21 +55,53 @@ export async function exportChapterToSourceGoogleDoc(
       'missing-export-scopes',
       'Google export skipped. Disconnect and reconnect in Settings > Google Docs to grant full Drive + Docs access for existing source documents.'
     )
-    return false
+    return { exported: false }
   }
 
   const pointer = await readGoogleDocPointer(storagePath, sourcePath)
   if (!pointer.docId) {
-    return false
+    return { exported: false }
   }
 
   const oauthClient = await buildConnectedOAuthClient(storagePath, googleAuth, options)
   const driveClient = new DriveClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
   const docsClient = new DocsClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
+
+  // Require both a recorded synced baseline and non-empty remote metadata so we never
+  // blindly overwrite an unverified document or a collaborator's Google Docs edits.
+  const expectedRemoteRev = extractMarkerValue(chapter.notes, GOOGLE_DOC_REV_PREFIX)
+  const expectedRemoteMtime = extractMarkerValue(chapter.notes, GOOGLE_DOC_MTIME_PREFIX)
+  if (!expectedRemoteRev && !expectedRemoteMtime) {
+    warnExportOnce(
+      `missing-baseline:${pointer.docId}`,
+      'Google export skipped because this chapter has no synced remote revision baseline. Run Sync Imported Docs first.'
+    )
+    return { exported: false }
+  }
+
+  const remoteMeta = await driveClient.getFileMetadata(pointer.docId)
+  if (!remoteMeta.headRevisionId && !remoteMeta.modifiedTime) {
+    throw new Error(
+      'Remote Google Doc metadata was incomplete. Export aborted to avoid overwriting collaborator edits.'
+    )
+  }
+
+  const revChanged = Boolean(expectedRemoteRev) && remoteMeta.headRevisionId !== expectedRemoteRev
+  const mtimeChanged =
+    !expectedRemoteRev &&
+    Boolean(expectedRemoteMtime) &&
+    remoteMeta.modifiedTime !== expectedRemoteMtime
+  if (revChanged || mtimeChanged) {
+    throw new Error(
+      'Remote Google Doc was modified since your last sync. Export aborted to avoid overwriting collaborator edits.'
+    )
+  }
+
   const html = wrapHtmlDocument(tipTapToGoogleDocsHtml(chapter.content))
 
+  let updatedRemoteMeta: { modifiedTime?: string; headRevisionId?: string } | undefined
   try {
-    await driveClient.updateDoc(pointer.docId, html)
+    updatedRemoteMeta = await driveClient.updateDoc(pointer.docId, html)
   } catch (error) {
     if (isFileWritePermissionError(error)) {
       warnExportOnce(
@@ -58,14 +109,25 @@ export async function exportChapterToSourceGoogleDoc(
         'Google export skipped because this token cannot overwrite the source document. Disconnect and reconnect in Settings > Google Docs, then approve full Drive access.',
         error
       )
-      return false
+      return { exported: false }
     }
 
     throw error
   }
 
+  let styleUpdateResult: {
+    styled: boolean
+    verifiedPreStyleBaseline?: boolean
+    postStyleDocsRevisionId?: string
+  } = { styled: false }
   try {
-    await syncTableBackgroundColors(pointer.docId, chapter.content, docsClient)
+    styleUpdateResult = await syncTableBackgroundColors(
+      pointer.docId,
+      chapter.content,
+      docsClient,
+      driveClient,
+      updatedRemoteMeta
+    )
   } catch (error) {
     if (isDocsPermissionError(error)) {
       warnExportOnce(
@@ -73,18 +135,84 @@ export async function exportChapterToSourceGoogleDoc(
         'Chapter text exported, but table background colors could not be patched in Google Docs. Enable the Google Docs API and reconnect in Settings > Google Docs.',
         error
       )
-      return true
+    } else {
+      throw error
     }
-
-    throw error
   }
 
-  return true
+  // Persist the baseline produced strictly by our own write:
+  // - If no Docs batchUpdate ran, use the revision returned directly by our Drive upload.
+  // - If Docs batchUpdate ran, ONLY accept the post-style Drive metadata when we verified an
+  //   uninterrupted Drive headRevisionId chain across upload -> Docs read -> Docs batchUpdate -> final read.
+  let baselineMeta = styleUpdateResult.styled ? undefined : updatedRemoteMeta
+  if (
+    styleUpdateResult.styled &&
+    styleUpdateResult.verifiedPreStyleBaseline &&
+    styleUpdateResult.postStyleDocsRevisionId
+  ) {
+    const candidateDriveMeta = await driveClient.getFileMetadata(pointer.docId).catch(() => undefined)
+    const verifyDoc = await docsClient.getDocument(pointer.docId).catch(() => undefined)
+    if (
+      candidateDriveMeta &&
+      verifyDoc?.revisionId &&
+      verifyDoc.revisionId === styleUpdateResult.postStyleDocsRevisionId
+    ) {
+      baselineMeta = candidateDriveMeta
+    }
+  }
+
+  let updatedSummary: ChapterSummary | undefined
+  if (baselineMeta?.headRevisionId || baselineMeta?.modifiedTime) {
+    updatedSummary = await patchChapterNotes(storagePath, {
+      seriesId: chapter.seriesId,
+      bookId: chapter.bookId,
+      chapterId: chapter.id,
+      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', baselineMeta!)
+    }).catch(() => undefined)
+  }
+
+  return { exported: true, updatedSummary }
 }
 
 function extractSourcePathFromChapterNotes(notes: string | undefined): string | undefined {
   const match = notes?.match(/^Path:\s+(.+)$/m)
   return match?.[1]?.trim()
+}
+
+function extractMarkerValue(notes: string | undefined, prefix: string): string | undefined {
+  if (!notes) {
+    return undefined
+  }
+  const start = notes.indexOf(prefix)
+  if (start === -1) {
+    return undefined
+  }
+  const valueStart = start + prefix.length
+  const end = notes.indexOf(']', valueStart)
+  if (end === -1) {
+    return undefined
+  }
+  return notes.slice(valueStart, end).trim() || undefined
+}
+
+function replaceRemoteBaselineMarkers(
+  notes: string,
+  meta: { headRevisionId?: string; modifiedTime?: string }
+): string {
+  const lines = notes
+    .split('\n')
+    .filter(
+      (line) =>
+        !line.trim().startsWith(GOOGLE_DOC_REV_PREFIX) &&
+        !line.trim().startsWith(GOOGLE_DOC_MTIME_PREFIX)
+    )
+  if (meta.headRevisionId) {
+    lines.push(`${GOOGLE_DOC_REV_PREFIX}${meta.headRevisionId}]`)
+  }
+  if (meta.modifiedTime) {
+    lines.push(`${GOOGLE_DOC_MTIME_PREFIX}${meta.modifiedTime}]`)
+  }
+  return lines.join('\n')
 }
 
 async function readGoogleDocPointer(
@@ -135,16 +263,52 @@ type TableFillPatch = {
 async function syncTableBackgroundColors(
   documentId: string,
   content: JSONContent,
-  docsClient: DocsClient
-): Promise<void> {
+  docsClient: DocsClient,
+  driveClient: DriveClient,
+  expectedPostUploadMeta?: { headRevisionId?: string; modifiedTime?: string }
+): Promise<{
+  styled: boolean
+  verifiedPreStyleBaseline?: boolean
+  postStyleDocsRevisionId?: string
+}> {
   const fillPatches = collectTableFillPatches(content)
   if (fillPatches.length === 0) {
-    return
+    return { styled: false }
   }
 
-  const tableStartIndexes = await waitForDocumentTableStartIndexes(docsClient, documentId, highestTableIndex(fillPatches) + 1)
+  const { tableStartIndexes, revisionId } = await waitForDocumentTableStartIndexes(
+    docsClient,
+    documentId,
+    highestTableIndex(fillPatches) + 1
+  )
   if (tableStartIndexes.length === 0) {
-    return
+    return { styled: false }
+  }
+
+  // Strictly verify Drive headRevisionId (and re-read Docs revisionId) to prove no collaborator
+  // edited the document between Drive upload and our Docs read before styling.
+  let verifiedPreStyleBaseline = false
+  if (expectedPostUploadMeta?.headRevisionId) {
+    const preStyleDriveMeta = await driveClient.getFileMetadata(documentId)
+    if (preStyleDriveMeta.headRevisionId !== expectedPostUploadMeta.headRevisionId) {
+      throw new Error(
+        'Remote Google Doc was modified by another editor before table styling could be applied.'
+      )
+    }
+    const postCheckDoc = await docsClient.getDocument(documentId)
+    if (!revisionId || postCheckDoc.revisionId !== revisionId) {
+      throw new Error(
+        'Remote Google Doc revision changed while preparing table styling.'
+      )
+    }
+    verifiedPreStyleBaseline = true
+  } else if (expectedPostUploadMeta?.modifiedTime) {
+    const preStyleDriveMeta = await driveClient.getFileMetadata(documentId)
+    if (preStyleDriveMeta.modifiedTime !== expectedPostUploadMeta.modifiedTime) {
+      throw new Error(
+        'Remote Google Doc was modified by another editor before table styling could be applied.'
+      )
+    }
   }
 
   const requests = fillPatches.reduce<docs_v1.Schema$Request[]>((result, patch) => {
@@ -164,16 +328,16 @@ async function syncTableBackgroundColors(
         },
         fields: 'backgroundColor,borderTop,borderRight,borderBottom,borderLeft',
         tableRange: {
-            tableCellLocation: {
-              tableStartLocation: {
-                index: tableStartIndex
-              },
-              rowIndex: patch.rowIndex,
-              columnIndex: patch.exportColumnIndex
+          tableCellLocation: {
+            tableStartLocation: {
+              index: tableStartIndex
             },
-            rowSpan: patch.rowSpan,
-            columnSpan: patch.columnSpan
-          }
+            rowIndex: patch.rowIndex,
+            columnIndex: patch.exportColumnIndex
+          },
+          rowSpan: patch.rowSpan,
+          columnSpan: patch.columnSpan
+        }
       }
     })
 
@@ -181,17 +345,26 @@ async function syncTableBackgroundColors(
   }, [])
 
   if (requests.length === 0) {
-    return
+    return { styled: false }
   }
 
-  await docsClient.batchUpdate(documentId, requests)
+  const batchResult = await docsClient.batchUpdate(
+    documentId,
+    requests,
+    revisionId ? { requiredRevisionId: revisionId } : undefined
+  )
+  return {
+    styled: true,
+    verifiedPreStyleBaseline,
+    postStyleDocsRevisionId: batchResult.requiredRevisionId
+  }
 }
 
 async function waitForDocumentTableStartIndexes(
   docsClient: DocsClient,
   documentId: string,
   expectedTableCount: number
-): Promise<number[]> {
+): Promise<{ tableStartIndexes: number[]; revisionId?: string }> {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     if (attempt > 0) {
       await delay(400)
@@ -200,12 +373,15 @@ async function waitForDocumentTableStartIndexes(
     const document = await docsClient.getDocument(documentId)
     const tableStartIndexes = collectDocumentTableStartIndexes(document)
     if (tableStartIndexes.length >= expectedTableCount) {
-      return tableStartIndexes
+      return { tableStartIndexes, revisionId: document.revisionId ?? undefined }
     }
   }
 
   const document = await docsClient.getDocument(documentId)
-  return collectDocumentTableStartIndexes(document)
+  return {
+    tableStartIndexes: collectDocumentTableStartIndexes(document),
+    revisionId: document.revisionId ?? undefined
+  }
 }
 
 function collectDocumentTableStartIndexes(document: docs_v1.Schema$Document): number[] {

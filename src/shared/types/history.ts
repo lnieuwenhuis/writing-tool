@@ -10,6 +10,7 @@ export type SnapshotReason =
 
 export interface ChapterSnapshotSummary {
   id: string
+  seq?: number
   chapterId: string
   bookId: string
   seriesId: string
@@ -48,13 +49,16 @@ export interface ChapterSaveInput {
   chapter: Chapter
   expectedUpdatedAt?: string
   expectedRevision?: number
+  expectedContentHash?: string
   force?: boolean
+  skipRemoteExport?: boolean
 }
 
 export interface ChapterRestoreResult {
   chapter: Chapter
   summary: ChapterSummary
   preRestoreSnapshotId?: string
+  diskPreRestoreSnapshotId?: string
 }
 
 export interface WorkspaceHealthIssue {

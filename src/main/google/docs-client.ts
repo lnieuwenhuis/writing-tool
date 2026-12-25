@@ -26,16 +26,24 @@ export class DocsClient {
     return response.data
   }
 
-  async batchUpdate(documentId: string, requests: docs_v1.Schema$Request[]): Promise<void> {
+  async batchUpdate(
+    documentId: string,
+    requests: docs_v1.Schema$Request[],
+    writeControl?: docs_v1.Schema$WriteControl
+  ): Promise<{ requiredRevisionId?: string }> {
     if (requests.length === 0) {
-      return
+      return {}
     }
 
-    await this.docs.documents.batchUpdate({
+    const response = await this.docs.documents.batchUpdate({
       documentId,
       requestBody: {
-        requests
+        requests,
+        ...(writeControl ? { writeControl } : {})
       }
     })
+    return {
+      requiredRevisionId: response.data.writeControl?.requiredRevisionId ?? undefined
+    }
   }
 }

@@ -13,7 +13,7 @@ import { extractText } from '@shared/utils'
 import { listBibleEntries } from './bible-storage'
 import { listChapters, normalizeChapter } from './chapter-storage'
 import { getChapterFilePath } from './path-utils'
-import { fileExists, readJson, withFileLock, writeJsonAtomic } from './storage-engine'
+import { readJson, withFileLock, writeJsonAtomic } from './storage-engine'
 import { computeChapterContentHash, createChapterSnapshot } from './version-history'
 
 const MAX_SNIPPETS_PER_HIT = 5
@@ -47,7 +47,8 @@ export async function searchBookWorkspace(
     let count = 0
 
     count += collectMatches(chapter.title, regex, 'title', snippets)
-    count += collectMatches(extractText(chapter.content), regex, 'body', snippets)
+    const bodyMatchCount = collectMatches(extractText(chapter.content), regex, 'body', snippets)
+    count += bodyMatchCount
     if (chapter.notes) {
       count += collectMatches(chapter.notes, regex, 'notes', snippets)
     }
@@ -70,6 +71,7 @@ export async function searchBookWorkspace(
         title: chapter.title,
         status: chapter.status,
         matchCount: count,
+        bodyMatchCount,
         snippets
       })
     }
@@ -145,12 +147,17 @@ export async function replaceInBookChapters(
     wholeWord: request.wholeWord
   })
 
-  const chapterSummaries = await listChapters(storagePath, request.seriesId, request.bookId)
+  // Fail closed on unreadable chapters (e.g. EBUSY) so replacements never silently skip chapters.
+  const chapterSummaries = await listChapters(storagePath, request.seriesId, request.bookId, {
+    strict: true
+  })
   const targetIds = request.chapterIds ? new Set(request.chapterIds) : undefined
 
   let chaptersModified = 0
   let replacementsMade = 0
   const modifiedChapterIds: string[] = []
+  const checkpointIds: Record<string, string> = {}
+  const failedChapters: Array<{ chapterId: string; title: string; error: string }> = []
 
   for (const summary of chapterSummaries) {
     if (targetIds && !targetIds.has(summary.id)) {
@@ -164,47 +171,61 @@ export async function replaceInBookChapters(
       summary.id
     )
 
-    // Acquire per-chapter lock before reading, snapshotting, replacing, and writing so concurrent saves are never lost.
-    const replacedCount = await withFileLock(chapterPath, async () => {
-      if (!(await fileExists(chapterPath))) {
-        return 0
-      }
-      const freshChapter = normalizeChapter(await readJson<Chapter>(chapterPath))
-      const { content: nextContent, count } = replaceInTipTapNode(
-        freshChapter.content,
-        regex,
-        request.replacement
-      )
-      if (count === 0) {
-        return 0
-      }
+    try {
+      // Acquire per-chapter lock before reading, snapshotting, replacing, and writing so concurrent saves are never lost.
+      // Read directly without fileExists() so any chapter that becomes inaccessible fails into failedChapters instead of skipping silently.
+      const outcome = await withFileLock(chapterPath, async () => {
+        const freshChapter = normalizeChapter(await readJson<Chapter>(chapterPath))
+        const { content: nextContent, count } = replaceInTipTapNode(
+          freshChapter.content,
+          regex,
+          request.replacement
+        )
+        if (count === 0) {
+          return { count: 0, snapshotId: undefined as string | undefined }
+        }
 
-      await createChapterSnapshot(storagePath, freshChapter, 'manual', {
-        label: `Before replace "${trimmedQuery}" -> "${request.replacement}"`
+        const snapshot = await createChapterSnapshot(storagePath, freshChapter, 'manual', {
+          label: `Before replace "${trimmedQuery}" -> "${request.replacement}"`
+        })
+        if (!snapshot) {
+          throw new Error('Failed to save pre-replace checkpoint')
+        }
+
+        const updated = normalizeChapter({
+          ...freshChapter,
+          content: nextContent,
+          revision: (freshChapter.revision ?? 0) + 1,
+          updatedAt: new Date().toISOString()
+        })
+        updated.contentHash = computeChapterContentHash(updated)
+        await writeJsonAtomic(chapterPath, updated)
+        return { count, snapshotId: snapshot.id }
       })
 
-      const updated = normalizeChapter({
-        ...freshChapter,
-        content: nextContent,
-        revision: (freshChapter.revision ?? 0) + 1,
-        updatedAt: new Date().toISOString()
+      if (outcome.count > 0) {
+        chaptersModified += 1
+        replacementsMade += outcome.count
+        modifiedChapterIds.push(summary.id)
+        if (outcome.snapshotId) {
+          checkpointIds[summary.id] = outcome.snapshotId
+        }
+      }
+    } catch (error) {
+      failedChapters.push({
+        chapterId: summary.id,
+        title: summary.title,
+        error: error instanceof Error ? error.message : String(error)
       })
-      updated.contentHash = computeChapterContentHash(updated)
-      await writeJsonAtomic(chapterPath, updated)
-      return count
-    })
-
-    if (replacedCount > 0) {
-      chaptersModified += 1
-      replacementsMade += replacedCount
-      modifiedChapterIds.push(summary.id)
     }
   }
 
   return {
     chaptersModified,
     replacementsMade,
-    modifiedChapterIds
+    modifiedChapterIds,
+    checkpointIds: Object.keys(checkpointIds).length > 0 ? checkpointIds : undefined,
+    failedChapters: failedChapters.length > 0 ? failedChapters : undefined
   }
 }
 

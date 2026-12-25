@@ -317,13 +317,25 @@ export function validateChapterInput(input: unknown, label = 'Chapter'): Chapter
   return obj as unknown as Chapter
 }
 
+export function validateChapterStatus(value: unknown): ChapterStatus {
+  if (typeof value !== 'string' || !VALID_CHAPTER_STATUSES.has(value as ChapterStatus)) {
+    throw new Error(`Invalid chapter status: ${String(value)}`)
+  }
+  return value as ChapterStatus
+}
+
 export function validateChapterSaveInput(input: unknown): ChapterSaveInput {
   const obj = assertPlainObject(input, 'ChapterSaveInput')
   return {
     chapter: validateChapterInput(obj.chapter, 'chapter'),
     expectedRevision: assertOptionalFiniteNumber(obj.expectedRevision, 'expectedRevision', { min: 0 }),
     expectedUpdatedAt: assertOptionalString(obj.expectedUpdatedAt, 'expectedUpdatedAt', 100),
-    force: obj.force === undefined ? undefined : assertBoolean(obj.force, 'force')
+    expectedContentHash: assertOptionalString(obj.expectedContentHash, 'expectedContentHash', 128),
+    force: obj.force === undefined ? undefined : assertBoolean(obj.force, 'force'),
+    skipRemoteExport:
+      obj.skipRemoteExport === undefined
+        ? undefined
+        : assertBoolean(obj.skipRemoteExport, 'skipRemoteExport')
   }
 }
 

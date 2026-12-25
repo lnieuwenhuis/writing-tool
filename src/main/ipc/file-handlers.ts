@@ -18,6 +18,7 @@ import {
   validateBookSearchRequest,
   validateChapterInput,
   validateChapterSaveInput,
+  validateChapterStatus,
   validateExportFormat,
   validateGoogleConnectInput,
   validateSeriesInput,
@@ -30,6 +31,7 @@ import {
   createChapter,
   deleteChapter,
   getChapter,
+  patchChapterStatus,
   reorderChapters,
   restoreChapterFromSnapshot,
   saveChapterWithConflictCheck
@@ -200,6 +202,17 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     )
   })
 
+  ipcMain.handle('chapters:set-status', async (_event, rawInput: unknown) => {
+    const storagePath = await requireStoragePath()
+    const obj = assertPlainObject(rawInput, 'ChapterSetStatusInput')
+    return patchChapterStatus(storagePath, {
+      seriesId: assertSafeIdArg(obj.seriesId, 'seriesId'),
+      bookId: assertSafeIdArg(obj.bookId, 'bookId'),
+      chapterId: assertSafeIdArg(obj.chapterId, 'chapterId'),
+      status: validateChapterStatus(obj.status)
+    })
+  })
+
   ipcMain.handle('chapters:save', async (_event, rawInput: unknown): Promise<ChapterSaveResult> => {
     const storagePath = await requireStoragePath()
     const input = validateChapterSaveInput(rawInput)
@@ -212,30 +225,56 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       return saveResult
     }
 
-    const delta = Math.max(0, savedChapter.wordCount - previousWordCount)
-    await recordWordsWritten(storagePath, {
-      chapterId: savedChapter.id,
-      bookId: savedChapter.bookId,
-      seriesId: savedChapter.seriesId,
-      wordsAdded: delta
-    })
+    const warnings: string[] = []
+    if (saveResult.warning) {
+      warnings.push(saveResult.warning)
+    }
 
-    const settings = await loadSettings(storagePath)
-    if (settings) {
+    // Bookkeeping & remote export happen AFTER local durability succeeded; never throw and mask a committed save.
+    try {
+      const delta = Math.max(0, savedChapter.wordCount - previousWordCount)
+      await recordWordsWritten(storagePath, {
+        chapterId: savedChapter.id,
+        bookId: savedChapter.bookId,
+        seriesId: savedChapter.seriesId,
+        wordsAdded: delta
+      })
+    } catch (sessionError) {
+      console.error('Failed to record writing session stats', sessionError)
+      warnings.push(
+        `Saved chapter, but writing session log failed: ${
+          sessionError instanceof Error ? sessionError.message : String(sessionError)
+        }`
+      )
+    }
+
+    let effectiveSummary = saveResult.summary
+    if (!input.skipRemoteExport) {
       try {
-        await exportChapterToSourceGoogleDoc(storagePath, savedChapter, settings)
+        const settings = await loadSettings(storagePath)
+        if (settings) {
+          const exportOutcome = await exportChapterToSourceGoogleDoc(
+            storagePath,
+            savedChapter,
+            settings
+          )
+          if (exportOutcome.updatedSummary) {
+            effectiveSummary = exportOutcome.updatedSummary
+          }
+        }
       } catch (error) {
         console.error('Failed to export chapter to Google Doc', error)
-        return {
-          ...saveResult,
-          warning: `Saved locally, but Google Docs export failed: ${
+        warnings.push(
+          `Saved locally, but Google Docs export failed: ${
             error instanceof Error ? error.message : String(error)
           }`
-        }
+        )
       }
     }
 
-    return saveResult
+    return warnings.length > 0
+      ? { ...saveResult, summary: effectiveSummary, warning: warnings.join(' | ') }
+      : { ...saveResult, summary: effectiveSummary }
   })
 
   ipcMain.handle('chapters:update', async (_event, rawChapter: unknown) => {
@@ -258,16 +297,24 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       wordsAdded: delta
     })
 
+    let effectiveSummary = saveResult.summary
     const settings = await loadSettings(storagePath)
     if (settings) {
       try {
-        await exportChapterToSourceGoogleDoc(storagePath, savedChapter, settings)
+        const exportOutcome = await exportChapterToSourceGoogleDoc(
+          storagePath,
+          savedChapter,
+          settings
+        )
+        if (exportOutcome.updatedSummary) {
+          effectiveSummary = exportOutcome.updatedSummary
+        }
       } catch (error) {
         console.error('Failed to export chapter to Google Doc', error)
       }
     }
 
-    return saveResult.summary
+    return effectiveSummary
   })
 
   ipcMain.handle('chapters:history:list', async (_event, rawInput: unknown) => {
@@ -360,7 +407,7 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
           ? undefined
           : assertSafeIdArg(obj.bookId, 'bookId')
     const entryId = assertSafeIdArg(obj.entryId, 'entryId')
-    return deleteBibleEntry({ storagePath, scope, seriesId, bookId, entryId })
+    await deleteBibleEntry({ storagePath, scope, seriesId, bookId, entryId })
   })
 
   ipcMain.handle('sessions:recent', async (_event, rawLimit?: unknown) => {

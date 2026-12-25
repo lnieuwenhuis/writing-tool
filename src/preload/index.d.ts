@@ -7,7 +7,13 @@ declare global {
       onCommand: (callback: (command: string) => void) => () => void
     }
     lifecycleEvents: {
-      onFlushBeforeClose: (callback: () => Promise<void> | void) => () => void
+      onFlushBeforeClose: (
+        callback: () =>
+          | Promise<{ ok: boolean; reason?: string; fallbackChapterJson?: string } | boolean | void>
+          | { ok: boolean; reason?: string; fallbackChapterJson?: string }
+          | boolean
+          | void
+      ) => () => void
     }
   }
 }

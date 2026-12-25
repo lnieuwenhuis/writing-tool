@@ -113,11 +113,15 @@ export async function writeBookUnlocked(storagePath: string, book: Book): Promis
 export async function updateBook(storagePath: string, book: Book): Promise<Book> {
   const bookFilePath = getBookFilePath(storagePath, book.seriesId, book.id)
   return withFileLock(bookFilePath, async () => {
-    // Always preserve authoritative on-disk chapterOrder; order mutations use create/delete/reorderChapters.
+    // Always preserve authoritative on-disk chapterOrder; propagate unexpected read errors instead of clobbering.
     let latestOnDisk: Book | undefined
     try {
       latestOnDisk = await getBook(storagePath, book.seriesId, book.id)
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT') {
+        throw error
+      }
       latestOnDisk = undefined
     }
 

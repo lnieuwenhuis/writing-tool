@@ -24,6 +24,7 @@ export interface ChapterSearchHit {
   title: string
   status: ChapterStatus
   matchCount: number
+  bodyMatchCount?: number
   snippets: SearchMatchSnippet[]
 }
 
@@ -58,4 +59,6 @@ export interface BookReplaceResponse {
   chaptersModified: number
   replacementsMade: number
   modifiedChapterIds: string[]
+  checkpointIds?: Record<string, string>
+  failedChapters?: Array<{ chapterId: string; title: string; error: string }>
 }

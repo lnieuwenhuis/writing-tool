@@ -109,12 +109,22 @@ export function BookSearchModal(): JSX.Element | null {
         caseSensitive,
         wholeWord
       })
-      await loadWorkspace()
+      if (res.chaptersModified > 0 || (res.failedChapters && res.failedChapters.length > 0)) {
+        await loadWorkspace()
+      }
       setReplaceMessage(
         res.replacementsMade > 0
           ? `Replaced ${res.replacementsMade} match(es) across ${res.chaptersModified} chapter(s). A checkpoint was saved before each edit.`
           : 'No body prose matches replaced.'
       )
+      if (res.failedChapters && res.failedChapters.length > 0) {
+        const failedSummary = res.failedChapters
+          .map((item) => `"${item.title}" (${item.error})`)
+          .join('; ')
+        setSearchError(
+          `Partially completed: ${res.chaptersModified} chapter(s) updated, but ${res.failedChapters.length} chapter(s) failed: ${failedSummary}`
+        )
+      }
       const refreshed = await window.api.books.search({
         seriesId: selectedSeriesId,
         bookId: selectedBookId,
@@ -132,7 +142,10 @@ export function BookSearchModal(): JSX.Element | null {
   }
 
   const hasBodyMatches = Boolean(
-    results?.chapterHits.some((hit) => hit.snippets.some((snippet) => snippet.source === 'body'))
+    results?.chapterHits.some(
+      (hit) =>
+        (hit.bodyMatchCount ?? 0) > 0 || hit.snippets.some((snippet) => snippet.source === 'body')
+    )
   )
 
   return (

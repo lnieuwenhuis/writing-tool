@@ -4,7 +4,7 @@ import { APP_NAME } from '@shared/app-metadata'
 import { AppShell } from './components/layout/AppShell'
 import { MissingWorkspaceView } from './components/setup/MissingWorkspaceView'
 import { SetupWizard } from './components/setup/SetupWizard'
-import { useAppStore } from './stores/use-app-store'
+import { getChapterEditGeneration, setCloseFlushActive, useAppStore } from './stores/use-app-store'
 
 function App(): JSX.Element {
   const bootstrapping = useAppStore((state) => state.bootstrapping)
@@ -35,26 +35,75 @@ function App(): JSX.Element {
 
   useEffect(() => {
     const unsubscribe = window.lifecycleEvents?.onFlushBeforeClose(async () => {
-      const state = useAppStore.getState()
-      if (!state.isChapterDirty || !state.currentChapter) {
-        return
-      }
+      setCloseFlushActive(true)
+      try {
+        for (let pass = 0; pass < 3; pass += 1) {
+          const state = useAppStore.getState()
+          if (!state.isChapterDirty || !state.currentChapter) {
+            return { ok: true }
+          }
 
-      if (state.chapterConflict) {
-        await window.api.chapters.history
-          .createSnapshot({
-            seriesId: state.currentChapter.seriesId,
-            bookId: state.currentChapter.bookId,
-            chapterId: state.currentChapter.id,
-            chapter: state.currentChapter,
-            reason: 'conflict-local',
-            label: 'Unsaved post-conflict draft (on close)'
-          })
-          .catch(() => undefined)
-        return
-      }
+          const editGenBefore = getChapterEditGeneration()
 
-      await state.saveCurrentChapter()
+          if (state.chapterConflict) {
+            try {
+              await window.api.chapters.history.createSnapshot({
+                seriesId: state.currentChapter.seriesId,
+                bookId: state.currentChapter.bookId,
+                chapterId: state.currentChapter.id,
+                chapter: state.currentChapter,
+                reason: 'conflict-local',
+                label: 'Unsaved post-conflict draft (on close)'
+              })
+            } catch (error) {
+              return {
+                ok: false,
+                reason:
+                  error instanceof Error
+                    ? `Failed to save conflict backup: ${error.message}`
+                    : 'Failed to save conflict backup before closing.',
+                fallbackChapterJson: JSON.stringify(state.currentChapter, null, 2)
+              }
+            }
+
+            // Re-verify no new keystrokes arrived while writing the conflict backup.
+            if (getChapterEditGeneration() === editGenBefore) {
+              return { ok: true }
+            }
+            continue
+          }
+
+          const saved = await state.saveCurrentChapter({ skipRemoteExport: true })
+          if (!saved) {
+            const latest = useAppStore.getState()
+            return {
+              ok: false,
+              reason:
+                latest.saveError ||
+                'Failed to save chapter to disk. Check folder permissions or free disk space.',
+              fallbackChapterJson: latest.currentChapter
+                ? JSON.stringify(latest.currentChapter, null, 2)
+                : undefined
+            }
+          }
+
+          const afterSave = useAppStore.getState()
+          if (!afterSave.isChapterDirty && getChapterEditGeneration() === editGenBefore) {
+            return { ok: true }
+          }
+        }
+
+        const latest = useAppStore.getState()
+        return {
+          ok: false,
+          reason: 'Edits were still being typed during close. Retry saving before closing.',
+          fallbackChapterJson: latest.currentChapter
+            ? JSON.stringify(latest.currentChapter, null, 2)
+            : undefined
+        }
+      } finally {
+        setCloseFlushActive(false)
+      }
     })
     return () => {
       unsubscribe?.()

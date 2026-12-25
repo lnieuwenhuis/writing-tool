@@ -26,6 +26,16 @@ let openChapterRequestSeq = 0
 let workspaceMutationVersion = 0
 let chapterRestoreSeq = 0
 let loadWorkspaceRequestSeq = 0
+let chapterEditGeneration = 0
+let closeFlushActive = false
+
+export function getChapterEditGeneration(): number {
+  return chapterEditGeneration
+}
+
+export function setCloseFlushActive(active: boolean): void {
+  closeFlushActive = active
+}
 
 export type CenterView =
   | { type: 'dashboard' }
@@ -47,6 +57,8 @@ interface AppState {
   books: Book[]
   chapters: ChapterSummary[]
   currentChapter?: Chapter
+  loadedDiskContentHash?: string
+  authoritativeContentVersion: number
   lastOpenedChapterId?: string
   selectedSeriesId?: string
   selectedBookId?: string
@@ -98,7 +110,13 @@ interface AppState {
   openAdjacentChapter: (direction: 'prev' | 'next') => Promise<void>
   setCenterView: (view: CenterView) => void
   updateCurrentChapter: (updater: ChapterUpdater) => void
-  saveCurrentChapter: (options?: { force?: boolean }) => Promise<boolean>
+  saveCurrentChapter: (options?: {
+    force?: boolean
+    skipRemoteExport?: boolean
+    expectedRevision?: number
+    expectedUpdatedAt?: string
+    expectedContentHash?: string
+  }) => Promise<boolean>
   resolveChapterConflict: (resolution: 'keep-mine' | 'use-disk') => Promise<void>
   loadChapterHistory: (chapterId?: string) => Promise<void>
   createChapterCheckpoint: (label?: string) => Promise<void>
@@ -141,6 +159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   series: [],
   books: [],
   chapters: [],
+  authoritativeContentVersion: 0,
   centerView: defaultCenterView,
   bibleEntries: [],
   allBibleEntries: [],
@@ -210,24 +229,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (refreshedSummary) {
           const isExternalUpdate =
             refreshedSummary.updatedAt !== activeChapter.updatedAt ||
-            (refreshedSummary.revision ?? 0) !== (activeChapter.revision ?? 0)
+            (refreshedSummary.revision ?? 0) !== (activeChapter.revision ?? 0) ||
+            (Boolean(refreshedSummary.contentHash) &&
+              refreshedSummary.contentHash !== get().loadedDiskContentHash)
 
           if (isExternalUpdate && !get().isChapterDirty && get().saveState !== 'saving') {
             const chapterIdBeforeFetch = activeChapter.id
+            const editGenBeforeFetch = chapterEditGeneration
             const refreshedChapter = await window.api.chapters.get({
               seriesId: refreshedSummary.seriesId,
               bookId: refreshedSummary.bookId,
               chapterId: refreshedSummary.id
             })
 
-            // Re-check dirty/active state AFTER the async IPC resolves so we never clobber typing.
+            // Re-check dirty/active/edit-generation state AFTER the async IPC resolves so we never clobber typing.
             const latest = get()
             if (
               latest.currentChapter?.id === chapterIdBeforeFetch &&
               !latest.isChapterDirty &&
-              latest.saveState !== 'saving'
+              latest.saveState !== 'saving' &&
+              chapterEditGeneration === editGenBeforeFetch
             ) {
-              set({ currentChapter: refreshedChapter })
+              set((state) => ({
+                currentChapter: refreshedChapter,
+                loadedDiskContentHash: refreshedChapter.contentHash,
+                authoritativeContentVersion: state.authoritativeContentVersion + 1
+              }))
             }
           }
         } else if (
@@ -625,6 +652,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    const sourceChapterId = get().currentChapter?.id
+    const editGenBeforeLoad = chapterEditGeneration
     workspaceMutationVersion += 1
     const requestSeq = ++openChapterRequestSeq
 
@@ -639,8 +668,23 @@ export const useAppStore = create<AppState>((set, get) => ({
         return
       }
 
-      set({
+      // If the user kept typing in the previous chapter while the target chapter was loading,
+      // flush those new keystrokes first and stay put if saving fails.
+      if (
+        sourceChapterId &&
+        get().currentChapter?.id === sourceChapterId &&
+        (get().isChapterDirty || chapterEditGeneration !== editGenBeforeLoad)
+      ) {
+        const flushed = await get().saveCurrentChapter()
+        if (!flushed || requestSeq !== openChapterRequestSeq) {
+          return
+        }
+      }
+
+      set((state) => ({
         currentChapter: chapter,
+        loadedDiskContentHash: chapter.contentHash,
+        authoritativeContentVersion: state.authoritativeContentVersion + 1,
         lastOpenedChapterId: chapterId,
         selectedSeriesId: chapter.seriesId,
         selectedBookId: chapter.bookId,
@@ -653,7 +697,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         saveErrorChapterId: undefined,
         saveWarning: undefined,
         pendingSearchHighlight
-      })
+      }))
     } catch (error) {
       if (requestSeq !== openChapterRequestSeq) {
         return
@@ -697,6 +741,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    chapterEditGeneration += 1
     const nextChapter =
       typeof updater === 'function'
         ? updater(currentChapter)
@@ -719,6 +764,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveCurrentChapter: async (options = {}) => {
     const force = options.force === true
+    const skipRemoteExport = options.skipRemoteExport === true || closeFlushActive
 
     if (activeChapterSavePromise) {
       const previousOk = await activeChapterSavePromise
@@ -733,22 +779,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         latestState.saveState !== 'error' &&
         latestState.saveState !== 'conflict'
       ) {
-        return get().saveCurrentChapter(options)
+        return get().saveCurrentChapter({
+          ...options,
+          skipRemoteExport: options.skipRemoteExport === true || closeFlushActive
+        })
       }
 
       return previousOk
     }
 
-    const { currentChapter, isChapterDirty, chapterConflict } = get()
+    const { currentChapter, isChapterDirty, chapterConflict, loadedDiskContentHash } = get()
     if (!currentChapter) {
       return true
     }
 
-    if (chapterConflict && !force) {
+    if (chapterConflict && !force && options.expectedRevision === undefined) {
       return false
     }
 
-    if (!isChapterDirty && !force) {
+    if (!isChapterDirty && !force && options.expectedRevision === undefined) {
       return true
     }
 
@@ -768,9 +817,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         const result = await window.api.chapters.save({
           chapter: reconciled,
-          expectedUpdatedAt: reconciled.updatedAt,
-          expectedRevision: reconciled.revision,
-          force
+          expectedUpdatedAt: options.expectedUpdatedAt ?? reconciled.updatedAt,
+          expectedRevision: options.expectedRevision ?? reconciled.revision,
+          expectedContentHash: options.expectedContentHash ?? loadedDiskContentHash,
+          force,
+          skipRemoteExport
         })
 
         if (!result.ok) {
@@ -814,6 +865,9 @@ export const useAppStore = create<AppState>((set, get) => ({
                     ...summary
                   }
               : liveChapter,
+            loadedDiskContentHash: sameChapterIsStillOpen
+              ? summary.contentHash
+              : state.loadedDiskContentHash,
             chapters: state.chapters.map((chapter) =>
               chapter.id === summary.id ? summary : chapter
             ),
@@ -862,50 +916,102 @@ export const useAppStore = create<AppState>((set, get) => ({
       latestState.saveState !== 'error' &&
       latestState.saveState !== 'conflict'
     ) {
-      return get().saveCurrentChapter()
+      return get().saveCurrentChapter({ skipRemoteExport: skipRemoteExport || closeFlushActive })
     }
 
     return true
   },
 
   resolveChapterConflict: async (resolution) => {
-    const { chapterConflict } = get()
+    const { chapterConflict, currentChapter, isChapterDirty } = get()
     if (!chapterConflict) {
       return
     }
 
     if (resolution === 'keep-mine') {
+      // Condition the overwrite on the exact inspected disk revision/hash so if disk changed AGAIN
+      // since the conflict appeared, a fresh conflict is surfaced instead of silently clobbering it.
       set({ chapterConflict: undefined, saveError: undefined, saveErrorChapterId: undefined })
-      await get().saveCurrentChapter({ force: true })
+      await get().saveCurrentChapter({
+        force: false,
+        expectedRevision: chapterConflict.diskChapter.revision,
+        expectedUpdatedAt: chapterConflict.diskChapter.updatedAt,
+        expectedContentHash: chapterConflict.diskChapter.contentHash
+      })
       await get().loadChapterHistory()
       return
     }
 
-    const diskChapter = chapterConflict.diskChapter
-    set((state) => ({
-      currentChapter: diskChapter,
-      chapters: state.chapters.map((chapter) =>
-        chapter.id === diskChapter.id
-          ? {
-              ...chapter,
-              title: diskChapter.title,
-              status: diskChapter.status,
-              updatedAt: diskChapter.updatedAt,
-              revision: diskChapter.revision,
-              wordCount: diskChapter.wordCount,
-              wordCountGoal: diskChapter.wordCountGoal,
-              sceneBeats: diskChapter.sceneBeats,
-              notes: diskChapter.notes
-            }
-          : chapter
-      ),
-      chapterConflict: undefined,
-      isChapterDirty: false,
-      saveState: 'saved',
-      saveError: undefined,
-      saveErrorChapterId: undefined
-    }))
-    await get().loadChapterHistory()
+    const targetChapterId = chapterConflict.diskChapter.id
+    const editGenAtStart = chapterEditGeneration
+
+    // Before discarding local edits for Load Disk Version, preserve any additional edits typed after the conflict.
+    // Fail closed if backup or fresh disk read fails so unsaved edits are never silently discarded.
+    try {
+      if (currentChapter && isChapterDirty) {
+        await window.api.chapters.history.createSnapshot({
+          seriesId: currentChapter.seriesId,
+          bookId: currentChapter.bookId,
+          chapterId: currentChapter.id,
+          chapter: cloneChapterForSave(currentChapter),
+          reason: 'conflict-local',
+          label: 'Local draft before loading disk version'
+        })
+      }
+
+      const diskChapter = await window.api.chapters.get({
+        seriesId: chapterConflict.diskChapter.seriesId,
+        bookId: chapterConflict.diskChapter.bookId,
+        chapterId: targetChapterId
+      })
+
+      const latest = get()
+      if (
+        latest.currentChapter?.id !== targetChapterId ||
+        chapterEditGeneration !== editGenAtStart
+      ) {
+        set({
+          error:
+            'You continued typing while loading the disk version. Your edits were kept; choose Load Disk Version again if you still want to replace them.'
+        })
+        return
+      }
+
+      set((state) => ({
+        currentChapter: diskChapter,
+        loadedDiskContentHash: diskChapter.contentHash,
+        authoritativeContentVersion: state.authoritativeContentVersion + 1,
+        chapters: state.chapters.map((chapter) =>
+          chapter.id === diskChapter.id
+            ? {
+                ...chapter,
+                title: diskChapter.title,
+                status: diskChapter.status,
+                updatedAt: diskChapter.updatedAt,
+                revision: diskChapter.revision,
+                contentHash: diskChapter.contentHash,
+                wordCount: diskChapter.wordCount,
+                wordCountGoal: diskChapter.wordCountGoal,
+                sceneBeats: diskChapter.sceneBeats,
+                notes: diskChapter.notes
+              }
+            : chapter
+        ),
+        chapterConflict: undefined,
+        isChapterDirty: false,
+        saveState: 'saved',
+        saveError: undefined,
+        saveErrorChapterId: undefined
+      }))
+      await get().loadChapterHistory()
+    } catch (error) {
+      set({
+        error:
+          error instanceof Error
+            ? `Could not load disk version safely: ${error.message}`
+            : 'Could not load disk version safely; your local draft was kept.'
+      })
+    }
   },
 
   loadChapterHistory: async (chapterId) => {
@@ -974,6 +1080,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    const targetChapterId = currentChapter.id
+    const editGenAtStart = chapterEditGeneration
+
     try {
       workspaceMutationVersion += 1
       const restored = await window.api.chapters.history.restore({
@@ -984,8 +1093,50 @@ export const useAppStore = create<AppState>((set, get) => ({
         unsavedCurrentChapter: isChapterDirty ? cloneChapterForSave(currentChapter) : undefined
       })
 
+      // If the user switched chapters or continued typing while restore IPC was in flight,
+      // preserve their post-click edits safely and never silently discard keystrokes typed during backup.
+      const latest = get()
+      if (latest.currentChapter?.id !== targetChapterId) {
+        set((state) => ({
+          chapters: state.chapters.map((chapter) =>
+            chapter.id === restored.summary.id ? restored.summary : chapter
+          )
+        }))
+        return
+      }
+
+      if (chapterEditGeneration !== editGenAtStart && latest.currentChapter) {
+        const editGenBeforeExtraBackup = chapterEditGeneration
+        await window.api.chapters.history.createSnapshot({
+          seriesId: latest.currentChapter.seriesId,
+          bookId: latest.currentChapter.bookId,
+          chapterId: latest.currentChapter.id,
+          chapter: cloneChapterForSave(latest.currentChapter),
+          reason: 'conflict-local',
+          label: 'Edits typed during version restore'
+        })
+
+        // If the user is STILL typing or switched chapters while the extra backup ran, keep their live draft!
+        const afterBackup = get()
+        if (
+          afterBackup.currentChapter?.id !== targetChapterId ||
+          chapterEditGeneration !== editGenBeforeExtraBackup
+        ) {
+          set((state) => ({
+            chapters: state.chapters.map((chapter) =>
+              chapter.id === restored.summary.id ? restored.summary : chapter
+            ),
+            error:
+              'You continued typing during restore. The restored version is on disk, and your live edits were kept in the editor.'
+          }))
+          return
+        }
+      }
+
       set((state) => ({
         currentChapter: restored.chapter,
+        loadedDiskContentHash: restored.chapter.contentHash,
+        authoritativeContentVersion: state.authoritativeContentVersion + 1,
         chapters: state.chapters.map((chapter) =>
           chapter.id === restored.summary.id ? restored.summary : chapter
         ),
@@ -1017,13 +1168,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         return
       }
 
-      const chapter = await window.api.chapters.get({
+      // Use atomic locked status patch in main process so concurrent prose edits are never clobbered.
+      const saved = await window.api.chapters.setStatus({
         chapterId,
         bookId: chapterSummary.bookId,
-        seriesId: chapterSummary.seriesId
-      })
-      const saved = await window.api.chapters.update({
-        ...chapter,
+        seriesId: chapterSummary.seriesId,
         status
       })
 

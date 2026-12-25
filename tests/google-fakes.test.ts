@@ -26,6 +26,7 @@ interface FakeGoogleState {
   exportedDocHtmlById: Record<string, string>
   updatedDocs: Array<{ docId: string; body: string }>
   docsBatchUpdates: Array<{ docId: string; body: unknown }>
+  docRevisionById: Record<string, string>
   failExportDocId?: string
   omitRefreshTokenOnAuthCode?: boolean
   userinfoEmail?: string
@@ -85,6 +86,22 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
         return
       }
 
+      const fileMetaMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
+      if (fileMetaMatch && req.method === 'GET') {
+        const docId = decodeURIComponent(fileMetaMatch[1])
+        const rev = state.docRevisionById[docId] ?? 'rev-1'
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify({
+            id: docId,
+            modifiedTime: '2026-12-26T00:00:00.000Z',
+            headRevisionId: rev
+          })
+        )
+        return
+      }
+
       const exportMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/)
       if (exportMatch && req.method === 'GET') {
         const docId = decodeURIComponent(exportMatch[1])
@@ -110,20 +127,30 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       if (uploadMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
         const docId = decodeURIComponent(uploadMatch[1])
         state.updatedDocs.push({ docId, body: rawBody })
+        const nextRev = `rev-${state.updatedDocs.length + 1}`
+        state.docRevisionById[docId] = nextRev
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ id: docId }))
+        res.end(
+          JSON.stringify({
+            id: docId,
+            modifiedTime: new Date().toISOString(),
+            headRevisionId: nextRev
+          })
+        )
         return
       }
 
       const docsGetMatch = url.pathname.match(/^\/v1\/documents\/([^/:]+)$/)
       if (docsGetMatch && req.method === 'GET') {
         const docId = decodeURIComponent(docsGetMatch[1])
+        const rev = state.docRevisionById[docId] ?? 'rev-1'
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
         res.end(
           JSON.stringify({
             documentId: docId,
+            revisionId: `docs-${rev}`,
             body: {
               content: [
                 {
@@ -141,9 +168,18 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       if (docsBatchMatch && req.method === 'POST') {
         const docId = decodeURIComponent(docsBatchMatch[1])
         state.docsBatchUpdates.push({ docId, body: JSON.parse(rawBody) })
+        // Simulate real Google Docs behavior where batchUpdate advances the document revision.
+        const nextRev = `rev-styled-${state.docsBatchUpdates.length}`
+        state.docRevisionById[docId] = nextRev
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ documentId: docId, replies: [] }))
+        res.end(
+          JSON.stringify({
+            documentId: docId,
+            writeControl: { requiredRevisionId: `docs-${nextRev}` },
+            replies: []
+          })
+        )
         return
       }
 
@@ -180,7 +216,8 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       tokenRequests: [],
       exportedDocHtmlById: {},
       updatedDocs: [],
-      docsBatchUpdates: []
+      docsBatchUpdates: [],
+      docRevisionById: {}
     }
     const started = await startFakeGoogleServer(fakeState)
     fakeServer = started.server
@@ -467,11 +504,23 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
     const exported = await exportChapterToSourceGoogleDoc(storagePath, chapterWithTable, settings, {
       endpoints
     })
-    expect(exported).toBe(true)
+    expect(exported.exported).toBe(true)
+    expect(exported.updatedSummary?.notes).toContain('[google-doc-rev:rev-styled-1]')
     expect(fakeState.updatedDocs).toHaveLength(1)
     expect(fakeState.updatedDocs[0].docId).toBe('doc-ch-1')
     expect(fakeState.updatedDocs[0].body).toContain('[Level Up!]')
     expect(fakeState.docsBatchUpdates).toHaveLength(1)
     expect(fakeState.docsBatchUpdates[0].docId).toBe('doc-ch-1')
+
+    // Consecutive export using the returned post-style summary metadata succeeds without false conflict
+    const exportedSecondTime = await exportChapterToSourceGoogleDoc(
+      storagePath,
+      { ...chapterWithTable, ...exported.updatedSummary },
+      settings,
+      { endpoints }
+    )
+    expect(exportedSecondTime.exported).toBe(true)
+    expect(exportedSecondTime.updatedSummary?.notes).toContain('[google-doc-rev:rev-styled-2]')
+    expect(fakeState.updatedDocs).toHaveLength(2)
   })
 })

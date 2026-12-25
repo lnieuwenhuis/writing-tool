@@ -7,10 +7,261 @@ const activeLocks = new Map<string, Promise<void>>()
 const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
 const quarantinedFileFingerprints = new Map<string, string>()
 
+const LOCK_ACQUIRE_TIMEOUT_MS = 10_000
+const CORRUPT_LOCK_FALLBACK_AGE_MS = 5 * 60_000
+const UNSUPPORTED_DIR_SYNC_CODES = new Set([
+  'EINVAL',
+  'EBADF',
+  'EPERM',
+  'EISDIR',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EROFS',
+  'ENOSYS'
+])
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    return code === 'EPERM'
+  }
+}
+
+const RECOVERY_TOMBSTONE_TTL_MS = 30_000
+
+async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
+  let deadToken: string | undefined
+  try {
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
+    const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
+    if (!ownerDead || !parsed.token) {
+      return false
+    }
+    deadToken = parsed.token
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      return true
+    }
+    // Only consider an unreadable/truncated lockfile stale if it is genuinely old.
+    try {
+      const stat = await fs.stat(lockPath)
+      if (Date.now() - stat.mtimeMs <= CORRUPT_LOCK_FALLBACK_AGE_MS) {
+        return false
+      }
+      deadToken = `corrupt-${Math.floor(stat.mtimeMs)}-${stat.size}`
+    } catch {
+      return true
+    }
+  }
+
+  // Strictly sequential O_EXCL recovery handoff chain:
+  // Tombstones are NEVER unlinked during recovery, so two processes reading the same dead
+  // recovery file can never unlink each other's newly acquired recovery lock. If a recoverer
+  // itself dies, the next live recoverer claims the unique next link keyed on the dead
+  // recoverer's UUID token. Old tombstones are garbage-collected by future lock holders.
+  const safeDeadToken = deadToken.replace(/[^a-zA-Z0-9._-]/g, '_')
+  const myRecToken = `${process.pid}-${randomUUID()}`
+  let chainPath = `${lockPath}.recover.${safeDeadToken}`
+  const visitedChainPaths = new Set<string>()
+  let acquiredRecovery = false
+
+  for (let hop = 0; ; hop += 1) {
+    if (visitedChainPaths.has(chainPath)) {
+      return false
+    }
+    visitedChainPaths.add(chainPath)
+    try {
+      const recoverHandle = await fs.open(chainPath, 'wx', 0o600)
+      try {
+        await recoverHandle.writeFile(
+          JSON.stringify({
+            pid: process.pid,
+            token: myRecToken,
+            targetToken: deadToken,
+            createdAt: Date.now()
+          }),
+          'utf-8'
+        )
+      } finally {
+        await recoverHandle.close().catch(() => undefined)
+      }
+      acquiredRecovery = true
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'EEXIST') {
+        return false
+      }
+
+      // Inspect the holder of this recovery link without unlinking it.
+      try {
+        const rawRec = await fs.readFile(chainPath, 'utf-8')
+        const parsedRec = JSON.parse(rawRec) as { pid?: number; token?: string }
+        if (typeof parsedRec.pid === 'number' && isProcessAlive(parsedRec.pid)) {
+          return false
+        }
+        if (parsedRec.token) {
+          const safePrevRec = parsedRec.token.replace(/[^a-zA-Z0-9._-]/g, '_')
+          chainPath = `${lockPath}.recover.${safeDeadToken}.${safePrevRec}`
+          continue
+        }
+      } catch {
+        // Fall through to age-based hop advance if the recovery file was left empty/corrupt by a mid-write crash.
+      }
+
+      try {
+        const stat = await fs.stat(chainPath)
+        if (Date.now() - stat.mtimeMs > CORRUPT_LOCK_FALLBACK_AGE_MS) {
+          chainPath = `${lockPath}.recover.${safeDeadToken}.hop${hop + 1}`
+          continue
+        }
+      } catch {
+        // Ignore stat error and retry.
+      }
+      return false
+    }
+  }
+
+  if (!acquiredRecovery) {
+    return false
+  }
+
+  try {
+    // Re-read lockPath as the unique authorized recoverer for deadToken and unlink ONLY if deadToken is still present.
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { pid?: number; token?: string }
+    if (parsed.token !== deadToken) {
+      return false
+    }
+    if (typeof parsed.pid === 'number' && isProcessAlive(parsed.pid)) {
+      return false
+    }
+    await fs.unlink(lockPath).catch(() => undefined)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      return true
+    }
+    // Corrupt lockfile recovery path: verify the file's mtime/size fingerprint still matches before unlinking.
+    if (deadToken.startsWith('corrupt-')) {
+      try {
+        const stat = await fs.stat(lockPath)
+        if (`corrupt-${Math.floor(stat.mtimeMs)}-${stat.size}` === deadToken) {
+          await fs.unlink(lockPath).catch(() => undefined)
+          return true
+        }
+      } catch {
+        return true
+      }
+    }
+    return false
+  }
+}
+
+async function cleanupExpiredRecoveryTombstones(lockPath: string): Promise<void> {
+  try {
+    const dir = dirname(lockPath)
+    const prefix = `${lockPath.slice(dir.length + 1)}.recover.`
+    const entries = await fs.readdir(dir)
+    const now = Date.now()
+    for (const entry of entries) {
+      if (!entry.startsWith(prefix)) {
+        continue
+      }
+      const fullPath = join(dir, entry)
+      const stat = await fs.stat(fullPath).catch(() => undefined)
+      if (stat && now - stat.mtimeMs > RECOVERY_TOMBSTONE_TTL_MS) {
+        await fs.unlink(fullPath).catch(() => undefined)
+      }
+    }
+  } catch {
+    // Best-effort tombstone cleanup.
+  }
+}
+
+async function releaseOwnedLock(lockPath: string, expectedToken: string): Promise<void> {
+  try {
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { token?: string }
+    if (parsed.token !== expectedToken) {
+      return
+    }
+    await cleanupExpiredRecoveryTombstones(lockPath)
+    await fs.unlink(lockPath).catch(() => undefined)
+  } catch {
+    // Lock already gone or unreadable; do not blindly unlink another writer's lock.
+  }
+}
+
+async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Promise<void>> {
+  const lockPath = `${normalizedKey}.wtlock`
+  const lockDir = dirname(lockPath)
+  await ensureDir(lockDir)
+
+  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS
+  const token = `${process.pid}-${randomUUID()}`
+  let attempt = 0
+
+  while (true) {
+    try {
+      const handle = await fs.open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
+          'utf-8'
+        )
+      } finally {
+        await handle.close().catch(() => undefined)
+      }
+
+      return async () => {
+        await releaseOwnedLock(lockPath, token)
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'EEXIST') {
+        throw error
+      }
+
+      if (Date.now() >= deadline) {
+        const broke = await tryBreakStaleLock(lockPath)
+        if (broke) {
+          continue
+        }
+        throw new Error(`Timed out waiting for lock on ${normalizedKey}`)
+      }
+
+      if (attempt > 0 && attempt % 5 === 0) {
+        await tryBreakStaleLock(lockPath)
+      }
+
+      attempt += 1
+      const backoffMs = Math.min(100, 10 + attempt * 10)
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs))
+    }
+  }
+}
+
 export function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const normalizedKey = resolve(key)
   const previous = activeLocks.get(normalizedKey) ?? Promise.resolve()
-  const next = previous.then(fn)
+  const next = previous.then(async () => {
+    const releaseCrossProcess = await acquireCrossProcessLock(normalizedKey)
+    try {
+      return await fn()
+    } finally {
+      await releaseCrossProcess()
+    }
+  })
   // Attach a rejection sink so internal queue bookkeeping never emits an unhandledRejection.
   const tracked = next
     .then(
@@ -194,8 +445,13 @@ async function syncDirectoryBestEffort(dirPath: string): Promise<void> {
   try {
     dirHandle = await fs.open(dirPath, 'r')
     await dirHandle.sync()
-  } catch {
-    // Directory fsync is unsupported on some platforms/filesystems (e.g. Windows, network mounts).
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code && UNSUPPORTED_DIR_SYNC_CODES.has(code)) {
+      return
+    }
+    // Propagate genuine storage durability failures (e.g. EIO, ENOSPC, EDQUOT).
+    throw error
   } finally {
     if (dirHandle) {
       await dirHandle.close().catch(() => undefined)
