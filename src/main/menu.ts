@@ -2,6 +2,12 @@ import { Menu, type BrowserWindow, shell } from 'electron'
 import { APP_NAME } from '@shared/app-metadata'
 
 export function buildAppMenu(mainWindow: BrowserWindow): Menu {
+  const sendCommand = (channel: string): void => {
+    if (!mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(channel)
+    }
+  }
+
   const template: Electron.MenuItemConstructorOptions[] = [
     ...(process.platform === 'darwin'
       ? [
@@ -25,9 +31,14 @@ export function buildAppMenu(mainWindow: BrowserWindow): Menu {
       label: 'File',
       submenu: [
         {
-          label: 'Save',
+          label: 'Save Chapter',
           accelerator: 'CmdOrCtrl+S',
-          click: () => mainWindow.webContents.send('menu:save')
+          click: () => sendCommand('menu:save')
+        },
+        {
+          label: 'Export Book...',
+          accelerator: 'CmdOrCtrl+Shift+E',
+          click: () => sendCommand('menu:export-book')
         },
         { type: 'separator' },
         { role: 'close' }
@@ -42,26 +53,32 @@ export function buildAppMenu(mainWindow: BrowserWindow): Menu {
         { role: 'cut' },
         { role: 'copy' },
         { role: 'paste' },
-        { role: 'selectAll' }
+        { role: 'selectAll' },
+        { type: 'separator' },
+        {
+          label: 'Search Across Book...',
+          accelerator: 'CmdOrCtrl+Shift+F',
+          click: () => sendCommand('menu:search-book')
+        }
       ]
     },
     {
       label: 'View',
       submenu: [
         {
-          label: 'Toggle Dashboard',
-          accelerator: 'CmdOrCtrl+D',
-          click: () => mainWindow.webContents.send('menu:dashboard')
+          label: 'Dashboard',
+          accelerator: 'CmdOrCtrl+Shift+D',
+          click: () => sendCommand('menu:dashboard')
         },
         {
-          label: 'Toggle Bible Panel',
-          accelerator: 'CmdOrCtrl+B',
-          click: () => mainWindow.webContents.send('menu:toggle-bible')
+          label: 'Toggle Story Bible',
+          accelerator: 'CmdOrCtrl+Shift+B',
+          click: () => sendCommand('menu:toggle-bible')
         },
         {
-          label: 'Focus Mode',
-          accelerator: 'CmdOrCtrl+Shift+F',
-          click: () => mainWindow.webContents.send('menu:focus-mode')
+          label: 'Toggle Focus Mode',
+          accelerator: 'CmdOrCtrl+Shift+M',
+          click: () => sendCommand('menu:focus-mode')
         },
         { type: 'separator' },
         { role: 'reload' },

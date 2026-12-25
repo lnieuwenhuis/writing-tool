@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
 import CharacterCount from '@tiptap/extension-character-count'
@@ -6,6 +6,8 @@ import { nanoid } from 'nanoid'
 import {
   AlertTriangle,
   Bold,
+  ChevronDown,
+  ChevronUp,
   Heading1,
   Heading2,
   Heading3,
@@ -13,10 +15,15 @@ import {
   Italic,
   List,
   ListOrdered,
+  Maximize2,
+  NotebookPen,
   Quote,
   Redo2,
   RefreshCcw,
-  Undo2
+  ScrollText,
+  Search,
+  Undo2,
+  X
 } from 'lucide-react'
 import {
   EMPTY_DOC,
@@ -26,11 +33,17 @@ import {
 } from '@shared/types'
 import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
 import { formatDateLabel } from '@shared/utils'
-import { Button, EmptyState, Input, Select } from '../common/ui'
+import { Button, EmptyState, Input, Select, TextArea } from '../common/ui'
 import { useAppStore, getChapterStatusLabel } from '@renderer/stores/use-app-store'
 import { cn } from '@renderer/lib/cn'
+import { normalizeArcChapters } from '../arc-planner/ArcPlannerView'
 import { ChapterHistoryModal } from './ChapterHistoryModal'
 import { SceneDivider } from './extensions/SceneDivider'
+
+interface EditorMatchRange {
+  from: number
+  to: number
+}
 
 export function ChapterEditor(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
@@ -59,14 +72,46 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
   const saveError = useAppStore((state) => state.saveError)
   const saveErrorChapterId = useAppStore((state) => state.saveErrorChapterId)
   const chapterConflict = useAppStore((state) => state.chapterConflict)
+  const bookArcEntries = useAppStore((state) => state.bookArcEntries)
+  const pendingInsertText = useAppStore((state) => state.pendingInsertText)
+  const pendingSearchHighlight = useAppStore((state) => state.pendingSearchHighlight)
   const updateCurrentChapter = useAppStore((state) => state.updateCurrentChapter)
   const saveCurrentChapter = useAppStore((state) => state.saveCurrentChapter)
   const resolveChapterConflict = useAppStore((state) => state.resolveChapterConflict)
+  const toggleFocusMode = useAppStore((state) => state.toggleFocusMode)
+  const clearPendingInsert = useAppStore((state) => state.clearPendingInsert)
+  const clearPendingSearchHighlight = useAppStore((state) => state.clearPendingSearchHighlight)
+
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [replaceText, setReplaceText] = useState('')
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0)
+  const [typewriterScroll, setTypewriterScroll] = useState(false)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+
   const chapterContentKey = useMemo(
     () => JSON.stringify(currentChapter.content ?? EMPTY_DOC),
     [currentChapter.content]
   )
+
+  const linkedArcItems = useMemo(() => {
+    const links: Array<{ arcName: string; chapterTitle: string; summary: string }> = []
+    for (const arc of bookArcEntries) {
+      for (const plan of normalizeArcChapters(arc)) {
+        if (plan.linkedChapterId === currentChapter.id) {
+          links.push({
+            arcName: arc.name,
+            chapterTitle: plan.title,
+            summary: plan.summary
+          })
+        }
+      }
+    }
+    return links
+  }, [bookArcEntries, currentChapter.id])
 
   const editor = useEditor({
     content: currentChapter.content ?? EMPTY_DOC,
@@ -132,9 +177,130 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     return () => window.removeEventListener('blur', onBlur)
   }, [saveCurrentChapter])
 
-  const todaySession = recentSessions[0]
-  const todayWords = todaySession?.date === localDate() ? todaySession.wordsWritten : 0
+  // Cmd/Ctrl+F opens in-chapter Find & Replace.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const modifier = event.metaKey || event.ctrlKey
+      if (modifier && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        setFindOpen(true)
+      } else if (event.key === 'Escape' && findOpen) {
+        event.preventDefault()
+        setFindOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [findOpen])
+
+  // Insert plain text from Story Bible panel without HTML-parsing angle brackets.
+  useEffect(() => {
+    if (!editor || !pendingInsertText) {
+      return
+    }
+    const { from, to } = editor.state.selection
+    editor.view.dispatch(editor.state.tr.insertText(pendingInsertText.text, from, to))
+    editor.commands.focus()
+    clearPendingInsert()
+  }, [editor, pendingInsertText, clearPendingInsert])
+
+  // Highlight/jump to search match when opened from BookSearchModal.
+  useEffect(() => {
+    if (!editor || !pendingSearchHighlight || pendingSearchHighlight.chapterId !== currentChapter.id) {
+      return
+    }
+    const { query, caseSensitive: highlightCaseSensitive = false } = pendingSearchHighlight
+    setFindQuery(query)
+    setCaseSensitive(highlightCaseSensitive)
+    setFindOpen(true)
+    const matches = findMatchesInEditor(editor, query, highlightCaseSensitive)
+    if (matches.length > 0) {
+      setActiveMatchIndex(0)
+      editor.chain().focus().setTextSelection(matches[0]).scrollIntoView().run()
+    }
+    clearPendingSearchHighlight()
+  }, [editor, pendingSearchHighlight, currentChapter.id, clearPendingSearchHighlight])
+
+  // Optional typewriter scroll keeping the cursor centered vertically in focus/drafting mode.
+  useEffect(() => {
+    if (!editor || !typewriterScroll) {
+      return
+    }
+    const handleSelection = (): void => {
+      const container = scrollContainerRef.current
+      if (!container) {
+        return
+      }
+      try {
+        const coords = editor.view.coordsAtPos(editor.state.selection.head)
+        const rect = container.getBoundingClientRect()
+        const targetTop =
+          container.scrollTop + (coords.top - rect.top) - container.clientHeight * 0.45
+        container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' })
+      } catch {
+        // Ignore transient view coord errors.
+      }
+    }
+    editor.on('selectionUpdate', handleSelection)
+    return () => {
+      editor.off('selectionUpdate', handleSelection)
+    }
+  }, [editor, typewriterScroll])
+
+  const matches = useMemo(() => {
+    if (!editor || !findOpen || !findQuery.trim()) {
+      return []
+    }
+    return findMatchesInEditor(editor, findQuery, caseSensitive)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, findOpen, findQuery, caseSensitive, chapterContentKey])
+
+  const jumpToMatch = (nextIndex: number): void => {
+    if (!editor || matches.length === 0) {
+      return
+    }
+    const wrapped = ((nextIndex % matches.length) + matches.length) % matches.length
+    setActiveMatchIndex(wrapped)
+    const range = matches[wrapped]
+    editor.chain().focus().setTextSelection(range).scrollIntoView().run()
+  }
+
+  const replaceCurrentMatch = (): void => {
+    if (!editor || matches.length === 0) {
+      return
+    }
+    const idx = Math.min(activeMatchIndex, matches.length - 1)
+    const range = matches[idx]
+    editor.view.dispatch(editor.state.tr.insertText(replaceText, range.from, range.to))
+    editor.commands.focus()
+  }
+
+  const replaceAllMatches = (): void => {
+    if (!editor || matches.length === 0) {
+      return
+    }
+    const { tr } = editor.state
+    // Apply from end to start so earlier positions remain valid.
+    for (let i = matches.length - 1; i >= 0; i -= 1) {
+      const range = matches[i]
+      tr.insertText(replaceText, range.from, range.to)
+    }
+    editor.view.dispatch(tr)
+  }
+
+  const todayKey = localDate()
+  const todayWords =
+    recentSessions.find((session) => session.date === todayKey)?.wordsWritten ?? 0
+  const dailyGoal = Math.max(1, settings?.dailyWordCountGoal ?? 1000)
+  const dailyGoalPct = Math.min(100, Math.round((todayWords / dailyGoal) * 100))
   const recentEntries = recentSessions.slice(0, 5)
+  const characterCount = editor?.storage.characterCount?.characters() ?? 0
+  const readingMinutes = Math.max(1, Math.ceil(currentChapter.wordCount / 250))
+  const chapterGoal = currentChapter.wordCountGoal
+  const chapterGoalPct =
+    chapterGoal && chapterGoal > 0
+      ? Math.min(100, Math.round((currentChapter.wordCount / chapterGoal) * 100))
+      : undefined
 
   const beatSummary = useMemo(
     () => currentChapter.sceneBeats.filter((beat) => beat.status === 'done').length,
@@ -192,76 +358,114 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     }, 0)
   }
 
+  const focusMode = Boolean(settings?.focusModeEnabled)
   const showErrorForCurrentChapter =
     saveState === 'error' && (!saveErrorChapterId || saveErrorChapterId === currentChapter.id)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="border-b border-border bg-panel px-6 py-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <Input
-              value={currentChapter.title}
-              onChange={(event) => updateCurrentChapter({ title: event.target.value })}
-              className="border-none bg-transparent px-0 text-2xl font-semibold focus:border-none"
-            />
-            <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-textMuted">
-              <span>{currentChapter.wordCount} words</span>
-              <span>{todayWords} today</span>
-              <span>{beatProgressLabel}</span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <Button variant="secondary" type="button" onClick={handleAddBeat} disabled={!editor}>
-              Add Beat
-            </Button>
-            <Button variant="secondary" type="button" onClick={() => setHistoryOpen(true)}>
-              <History className="mr-2 h-4 w-4" />
-              History
-            </Button>
-            <Select
-              value={currentChapter.status}
-              onChange={(event) =>
-                updateCurrentChapter({ status: event.target.value as typeof currentChapter.status })
-              }
-            >
-              <option value="planned">Planned</option>
-              <option value="scenes">Scene Beats</option>
-              <option value="written">Written</option>
-              <option value="revised">Revised</option>
-            </Select>
-            <div className="flex min-w-[140px] items-center justify-end gap-2 text-right text-sm">
-              {saveState === 'saving' ? <span className="text-textMuted">Saving...</span> : null}
-              {saveState === 'saved' && !isChapterDirty ? (
-                <span className="text-success">Saved</span>
-              ) : null}
-              {saveState === 'idle' && isChapterDirty ? (
-                <span className="text-warning">Unsaved changes</span>
-              ) : null}
-              {saveState === 'conflict' ? (
-                <span className="font-medium text-warning">Conflict detected</span>
-              ) : null}
-              {showErrorForCurrentChapter ? (
-                <>
-                  <span className="text-danger" title={saveError}>
-                    Save failed
+      {!focusMode ? (
+        <div className="border-b border-border bg-panel px-6 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <Input
+                aria-label="Chapter title"
+                value={currentChapter.title}
+                onChange={(event) => updateCurrentChapter({ title: event.target.value })}
+                className="border-none bg-transparent px-0 text-2xl font-semibold focus:border-none"
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-textMuted">
+                <span>{currentChapter.wordCount.toLocaleString()} words</span>
+                {chapterGoal && chapterGoalPct !== undefined ? (
+                  <span>
+                    Target: {chapterGoal.toLocaleString()} ({chapterGoalPct}%)
                   </span>
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    className="h-7 px-2 text-xs"
-                    onClick={() => void saveCurrentChapter()}
-                  >
-                    <RefreshCcw className="mr-1 h-3 w-3" />
-                    Retry
-                  </Button>
-                </>
-              ) : null}
+                ) : null}
+                <span>{characterCount.toLocaleString()} chars</span>
+                <span>~{readingMinutes} min read</span>
+                <span>{beatProgressLabel}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" type="button" onClick={handleAddBeat} disabled={!editor}>
+                Add Beat
+              </Button>
+              <Button
+                variant={notesOpen || linkedArcItems.length > 0 ? 'secondary' : 'ghost'}
+                type="button"
+                onClick={() => setNotesOpen((current) => !current)}
+              >
+                <NotebookPen className="mr-1.5 h-4 w-4" />
+                Notes &amp; Arc{linkedArcItems.length > 0 ? ` (${linkedArcItems.length})` : ''}
+              </Button>
+              <Button
+                variant={findOpen ? 'primary' : 'secondary'}
+                type="button"
+                aria-label="Find and replace in chapter"
+                onClick={() => setFindOpen((current) => !current)}
+              >
+                <Search className="h-4 w-4" />
+              </Button>
+              <Button variant="secondary" type="button" onClick={() => setHistoryOpen(true)}>
+                <History className="mr-1.5 h-4 w-4" />
+                History
+              </Button>
+              <Button
+                variant="secondary"
+                type="button"
+                title="Focus Mode (Ctrl/Cmd+Shift+M)"
+                onClick={() => void toggleFocusMode()}
+              >
+                <Maximize2 className="mr-1.5 h-4 w-4" />
+                Focus
+              </Button>
+              <Select
+                aria-label="Chapter status"
+                value={currentChapter.status}
+                onChange={(event) =>
+                  updateCurrentChapter({
+                    status: event.target.value as typeof currentChapter.status
+                  })
+                }
+              >
+                <option value="planned">Planned</option>
+                <option value="scenes">Scene Beats</option>
+                <option value="written">Written</option>
+                <option value="revised">Revised</option>
+              </Select>
+              <div className="flex min-w-[130px] items-center justify-end gap-2 text-right text-sm">
+                {saveState === 'saving' ? <span className="text-textMuted">Saving...</span> : null}
+                {saveState === 'saved' && !isChapterDirty ? (
+                  <span className="text-success">Saved</span>
+                ) : null}
+                {saveState === 'idle' && isChapterDirty ? (
+                  <span className="text-warning">Unsaved changes</span>
+                ) : null}
+                {saveState === 'conflict' ? (
+                  <span className="font-medium text-warning">Conflict detected</span>
+                ) : null}
+                {showErrorForCurrentChapter ? (
+                  <>
+                    <span className="text-danger" title={saveError}>
+                      Save failed
+                    </span>
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => void saveCurrentChapter()}
+                    >
+                      <RefreshCcw className="mr-1 h-3 w-3" />
+                      Retry
+                    </Button>
+                  </>
+                ) : null}
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      ) : null}
 
       {chapterConflict ? (
         <div
@@ -284,10 +488,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                onClick={() => void resolveChapterConflict('keep-mine')}
-              >
+              <Button type="button" onClick={() => void resolveChapterConflict('keep-mine')}>
                 Keep My Version
               </Button>
               <Button
@@ -305,48 +506,292 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
         </div>
       ) : null}
 
-      <div className="border-b border-border bg-panel px-6 py-3">
-        <Toolbar editor={editor} onSave={() => void saveCurrentChapter()} />
-      </div>
+      {!focusMode && notesOpen ? (
+        <div className="border-b border-border bg-panelAlt px-6 py-4">
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="chapter-notes-input"
+                  className="text-xs font-semibold uppercase tracking-[0.16em] text-textMuted"
+                >
+                  Chapter Notes
+                </label>
+                <div className="flex items-center gap-2 text-xs text-textMuted">
+                  <label htmlFor="chapter-word-goal">Word target:</label>
+                  <Input
+                    id="chapter-word-goal"
+                    type="number"
+                    min={0}
+                    step={50}
+                    placeholder="e.g. 2500"
+                    value={currentChapter.wordCountGoal ?? ''}
+                    onChange={(event) => {
+                      const raw = event.target.value
+                      const parsed = raw ? Math.max(0, Number(raw)) : undefined
+                      updateCurrentChapter({
+                        wordCountGoal: parsed && Number.isFinite(parsed) ? parsed : undefined
+                      })
+                    }}
+                    className="h-7 w-28 px-2 text-xs"
+                  />
+                </div>
+              </div>
+              <TextArea
+                id="chapter-notes-input"
+                rows={3}
+                value={currentChapter.notes ?? ''}
+                onChange={(event) => updateCurrentChapter({ notes: event.target.value })}
+                placeholder="Scene reminders, continuity checks, pacing notes..."
+              />
+            </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto bg-bg">
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-textMuted">
+                <ScrollText className="h-3.5 w-3.5" />
+                Linked Arc Plans
+              </div>
+              {linkedArcItems.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-border bg-panel px-4 py-4 text-xs text-textMuted">
+                  This chapter is not linked to an Arc Planner slot yet. Link it from Arc Planner to
+                  see your chapter outline right beside your prose.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {linkedArcItems.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl border border-border bg-panel px-4 py-3 text-sm"
+                    >
+                      <div className="text-xs font-semibold uppercase tracking-wide text-accent">
+                        {item.arcName} — {item.chapterTitle}
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-xs text-textMuted">
+                        {item.summary || 'No summary written in Arc Planner.'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {findOpen ? (
+        <div data-find-bar="true" className="border-b border-border bg-panelAlt px-6 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              autoFocus
+              aria-label="Find in chapter"
+              value={findQuery}
+              onChange={(event) => {
+                setFindQuery(event.target.value)
+                setActiveMatchIndex(0)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  jumpToMatch(event.shiftKey ? activeMatchIndex - 1 : activeMatchIndex + 1)
+                }
+              }}
+              placeholder="Find in chapter..."
+              className="w-56"
+            />
+            <Input
+              aria-label="Replace in chapter"
+              value={replaceText}
+              onChange={(event) => setReplaceText(event.target.value)}
+              placeholder="Replace with..."
+              className="w-48"
+            />
+            <label className="flex cursor-pointer items-center gap-1.5 px-2 text-xs text-textMuted">
+              <input
+                type="checkbox"
+                checked={caseSensitive}
+                onChange={(event) => setCaseSensitive(event.target.checked)}
+              />
+              Match case
+            </label>
+            <span className="min-w-[70px] text-xs text-textMuted">
+              {matches.length === 0
+                ? '0 matches'
+                : `${Math.min(activeMatchIndex + 1, matches.length)} / ${matches.length}`}
+            </span>
+            <Button
+              variant="secondary"
+              type="button"
+              aria-label="Previous match"
+              className="h-8 px-2"
+              disabled={matches.length === 0}
+              onClick={() => jumpToMatch(activeMatchIndex - 1)}
+            >
+              <ChevronUp className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="secondary"
+              type="button"
+              aria-label="Next match"
+              className="h-8 px-2"
+              disabled={matches.length === 0}
+              onClick={() => jumpToMatch(activeMatchIndex + 1)}
+            >
+              <ChevronDown className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="secondary"
+              type="button"
+              className="h-8 px-2.5 text-xs"
+              disabled={matches.length === 0}
+              onClick={replaceCurrentMatch}
+            >
+              Replace
+            </Button>
+            <Button
+              variant="secondary"
+              type="button"
+              className="h-8 px-2.5 text-xs"
+              disabled={matches.length === 0}
+              onClick={replaceAllMatches}
+            >
+              Replace All
+            </Button>
+            <Button
+              variant="ghost"
+              type="button"
+              aria-label="Close find bar"
+              className="ml-auto h-8 px-2"
+              onClick={() => setFindOpen(false)}
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {!focusMode ? (
+        <div className="border-b border-border bg-panel px-6 py-3">
+          <Toolbar
+            editor={editor}
+            typewriterScroll={typewriterScroll}
+            onToggleTypewriter={() => setTypewriterScroll((current) => !current)}
+            onSave={() => void saveCurrentChapter()}
+          />
+        </div>
+      ) : null}
+
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto bg-bg">
         <div
           className={cn(
             'mx-auto w-full',
-            settings?.focusModeEnabled ? 'max-w-[700px]' : 'max-w-5xl'
+            focusMode ? 'max-w-[700px] py-12' : 'max-w-5xl'
           )}
         >
+          {focusMode ? (
+            <div className="px-8 pb-2 text-2xl font-semibold text-text">{currentChapter.title}</div>
+          ) : null}
           <EditorContent editor={editor} />
         </div>
       </div>
 
-      <div className="border-t border-border bg-panelAlt px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-4 text-sm text-textMuted">
-            <span>Session goal: {todayWords} words today</span>
-            <span>Status: {getChapterStatusLabel(currentChapter.status)}</span>
-          </div>
+      {!focusMode ? (
+        <div className="border-t border-border bg-panelAlt px-6 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-4 text-sm text-textMuted">
+              <div className="flex items-center gap-2.5">
+                <span>
+                  Daily goal: {todayWords.toLocaleString()} / {dailyGoal.toLocaleString()} (
+                  {dailyGoalPct}%)
+                </span>
+                <div className="h-2 w-24 overflow-hidden rounded-full bg-panel">
+                  <div
+                    className="h-full rounded-full bg-accent transition-all"
+                    style={{ width: `${dailyGoalPct}%` }}
+                  />
+                </div>
+              </div>
+              <span>Status: {getChapterStatusLabel(currentChapter.status)}</span>
+            </div>
 
-          <div className="flex flex-wrap gap-2 text-xs text-textMuted">
-            {recentEntries.map((entry) => (
-              <span key={entry.date} className="rounded-full border border-border px-3 py-1">
-                {formatDateLabel(entry.date)}: {entry.wordsWritten}
-              </span>
-            ))}
+            <div className="flex flex-wrap gap-2 text-xs text-textMuted">
+              {recentEntries.map((entry) => (
+                <span key={entry.date} className="rounded-full border border-border px-3 py-1">
+                  {formatDateLabel(entry.date)}: {entry.wordsWritten}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
-      </div>
+      ) : null}
 
       <ChapterHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   )
 }
 
+function findMatchesInEditor(
+  editor: NonNullable<ReturnType<typeof useEditor>>,
+  query: string,
+  caseSensitive: boolean
+): EditorMatchRange[] {
+  const results: EditorMatchRange[] = []
+  const needle = caseSensitive ? query : query.toLowerCase()
+  if (!needle) {
+    return results
+  }
+
+  // Search across contiguous text runs inside each textblock so matches spanning bold/italic marks are found.
+  editor.state.doc.descendants((node, pos) => {
+    if (!node.isTextblock) {
+      return true
+    }
+
+    let blockText = ''
+    const posMap: number[] = []
+    node.forEach((child, offset) => {
+      if (child.isText && child.text) {
+        const childStart = pos + 1 + offset
+        for (let i = 0; i < child.text.length; i += 1) {
+          posMap.push(childStart + i)
+        }
+        blockText += child.text
+      } else {
+        // Non-text inline leaf breaks contiguous text matching.
+        posMap.push(-1)
+        blockText += '\0'
+      }
+    })
+
+    const haystack = caseSensitive ? blockText : blockText.toLowerCase()
+    let searchFrom = 0
+    while (searchFrom < haystack.length) {
+      const idx = haystack.indexOf(needle, searchFrom)
+      if (idx === -1) {
+        break
+      }
+      const from = posMap[idx]
+      const lastPos = posMap[idx + needle.length - 1]
+      if (from >= 0 && lastPos >= 0) {
+        results.push({ from, to: lastPos + 1 })
+      }
+      searchFrom = idx + needle.length
+    }
+
+    return false
+  })
+
+  return results
+}
+
 function Toolbar({
   editor,
+  typewriterScroll,
+  onToggleTypewriter,
   onSave
 }: {
   editor: ReturnType<typeof useEditor>
+  typewriterScroll: boolean
+  onToggleTypewriter: () => void
   onSave: () => void
 }): JSX.Element {
   const [selectionVersion, setSelectionVersion] = useState(0)
@@ -399,37 +844,37 @@ function Toolbar({
         icon={<Italic className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="H1"
+        label="Heading 1"
         active={editor?.isActive('heading', { level: 1 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
         icon={<Heading1 className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="H2"
+        label="Heading 2"
         active={editor?.isActive('heading', { level: 2 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
         icon={<Heading2 className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="H3"
+        label="Heading 3"
         active={editor?.isActive('heading', { level: 3 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}
         icon={<Heading3 className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="Bullets"
+        label="Bullet list"
         active={editor?.isActive('bulletList') ?? false}
         onClick={() => editor?.chain().focus().toggleBulletList().run()}
         icon={<List className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="Numbered"
+        label="Numbered list"
         active={editor?.isActive('orderedList') ?? false}
         onClick={() => editor?.chain().focus().toggleOrderedList().run()}
         icon={<ListOrdered className="h-4 w-4" />}
       />
       <ToolbarButton
-        label="Quote"
+        label="Blockquote"
         active={editor?.isActive('blockquote') ?? false}
         onClick={() => editor?.chain().focus().toggleBlockquote().run()}
         icon={<Quote className="h-4 w-4" />}
@@ -547,6 +992,7 @@ function Toolbar({
             Clear Border
           </Button>
           <Select
+            aria-label="Cell text alignment"
             value={currentTextAlign}
             className="w-auto min-w-[112px]"
             onChange={(event) => setCurrentCellStyle(editor, 'text-align', event.target.value)}
@@ -576,8 +1022,17 @@ function Toolbar({
         onClick={() => editor?.chain().focus().redo().run()}
         icon={<Redo2 className="h-4 w-4" />}
       />
+      <Button
+        variant={typewriterScroll ? 'primary' : 'ghost'}
+        type="button"
+        className="h-9 px-2.5 text-xs"
+        onClick={onToggleTypewriter}
+        title="Keep active line centered vertically"
+      >
+        Typewriter
+      </Button>
       <div className="ml-auto">
-        <Button variant="secondary" onClick={onSave}>
+        <Button variant="secondary" type="button" onClick={onSave}>
           Save
         </Button>
       </div>
@@ -599,6 +1054,8 @@ function ToolbarButton({
   return (
     <button
       type="button"
+      aria-label={label}
+      aria-pressed={active}
       className={cn(
         'rounded-xl border px-3 py-2 text-sm transition',
         active

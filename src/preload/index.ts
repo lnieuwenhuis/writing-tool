@@ -8,17 +8,23 @@ const menuEvents = {
     const onDashboard = (): void => callback('dashboard')
     const onToggleBible = (): void => callback('toggle-bible')
     const onFocusMode = (): void => callback('focus-mode')
+    const onSearchBook = (): void => callback('search-book')
+    const onExportBook = (): void => callback('export-book')
 
     ipcRenderer.on('menu:save', onSave)
     ipcRenderer.on('menu:dashboard', onDashboard)
     ipcRenderer.on('menu:toggle-bible', onToggleBible)
     ipcRenderer.on('menu:focus-mode', onFocusMode)
+    ipcRenderer.on('menu:search-book', onSearchBook)
+    ipcRenderer.on('menu:export-book', onExportBook)
 
     return () => {
       ipcRenderer.removeListener('menu:save', onSave)
       ipcRenderer.removeListener('menu:dashboard', onDashboard)
       ipcRenderer.removeListener('menu:toggle-bible', onToggleBible)
       ipcRenderer.removeListener('menu:focus-mode', onFocusMode)
+      ipcRenderer.removeListener('menu:search-book', onSearchBook)
+      ipcRenderer.removeListener('menu:export-book', onExportBook)
     }
   }
 }

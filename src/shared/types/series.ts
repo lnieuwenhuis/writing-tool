@@ -51,6 +51,7 @@ export interface Chapter {
   content: JSONContent
   notes?: string
   wordCount: number
+  wordCountGoal?: number
 }
 
 export type ChapterSummary = Omit<Chapter, 'content'>

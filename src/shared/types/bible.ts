@@ -5,6 +5,7 @@ export interface ArcChapterPlan {
   id: string
   title: string
   summary: string
+  linkedChapterId?: string
 }
 
 export interface BibleField {

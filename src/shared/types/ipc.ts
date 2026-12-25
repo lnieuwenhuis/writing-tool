@@ -1,4 +1,5 @@
 import type { BibleEntry, BibleScope } from './bible'
+import type { BookExportFormat, BookExportRequest, BookExportResult } from './export'
 import type {
   ChapterRestoreResult,
   ChapterSaveInput,
@@ -8,6 +9,12 @@ import type {
   WorkspaceHealthIssue
 } from './history'
 import type { WordCountSession } from './progress'
+import type {
+  BookReplaceRequest,
+  BookReplaceResponse,
+  BookSearchRequest,
+  BookSearchResponse
+} from './search'
 import type { Book, Chapter, ChapterSummary, Series } from './series'
 import type {
   AppSettings,
@@ -85,12 +92,30 @@ export interface RendererApi {
       wordCountGoal?: number
     }): Promise<Book>
     update(book: Book): Promise<Book>
+    search(input: BookSearchRequest): Promise<BookSearchResponse>
+    replace(input: BookReplaceRequest): Promise<BookReplaceResponse>
+    export(input: BookExportRequest): Promise<BookExportResult>
+    pickExportPath(input: {
+      defaultFileName: string
+      format: BookExportFormat
+    }): Promise<string | null>
   }
   chapters: {
     create(input: { seriesId: string; bookId: string; title: string }): Promise<ChapterSummary>
     get(input: { seriesId: string; bookId: string; chapterId: string }): Promise<Chapter>
     update(chapter: Chapter): Promise<ChapterSummary>
     save(input: ChapterSaveInput): Promise<ChapterSaveResult>
+    delete(input: {
+      seriesId: string
+      bookId: string
+      chapterId: string
+      unsavedCurrentChapter?: Chapter
+    }): Promise<void>
+    reorder(input: {
+      seriesId: string
+      bookId: string
+      chapterOrder: string[]
+    }): Promise<ChapterSummary[]>
     history: {
       list(input: {
         seriesId: string

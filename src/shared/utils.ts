@@ -15,29 +15,50 @@ export function extractText(content?: JSONContent): string {
     return ''
   }
 
-  const parts: string[] = []
+  const blocks: string[] = []
 
-  const walk = (node: JSONContent | string | undefined): void => {
+  const extractInline = (node: JSONContent | string | undefined): string => {
+    if (!node) {
+      return ''
+    }
+    if (typeof node === 'string') {
+      return node
+    }
+    if (node.type === 'hardBreak') {
+      return '\n'
+    }
+    if (node.type === 'text' && typeof node.text === 'string') {
+      return node.text
+    }
+    if (!node.content) {
+      return ''
+    }
+    return node.content.map((child) => extractInline(child)).join('')
+  }
+
+  const walkBlocks = (node: JSONContent | undefined): void => {
     if (!node) {
       return
     }
 
-    if (typeof node === 'string') {
-      parts.push(node)
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'codeBlock') {
+      const inline = extractInline(node)
+      if (inline) {
+        blocks.push(inline)
+      }
       return
     }
 
     if (node.type === 'text' && typeof node.text === 'string') {
-      parts.push(node.text)
+      blocks.push(node.text)
+      return
     }
 
-    if (node.content) {
-      node.content.forEach((child) => walk(child))
-    }
+    node.content?.forEach((child) => walkBlocks(child))
   }
 
-  walk(content)
-  return parts.join(' ')
+  walkBlocks(content)
+  return blocks.join('\n')
 }
 
 export function extractSceneDividers(

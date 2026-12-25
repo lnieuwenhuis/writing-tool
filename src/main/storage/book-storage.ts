@@ -112,7 +112,21 @@ export async function writeBookUnlocked(storagePath: string, book: Book): Promis
 
 export async function updateBook(storagePath: string, book: Book): Promise<Book> {
   const bookFilePath = getBookFilePath(storagePath, book.seriesId, book.id)
-  return withFileLock(bookFilePath, () => writeBookUnlocked(storagePath, book))
+  return withFileLock(bookFilePath, async () => {
+    // Always preserve authoritative on-disk chapterOrder; order mutations use create/delete/reorderChapters.
+    let latestOnDisk: Book | undefined
+    try {
+      latestOnDisk = await getBook(storagePath, book.seriesId, book.id)
+    } catch {
+      latestOnDisk = undefined
+    }
+
+    return writeBookUnlocked(storagePath, {
+      ...latestOnDisk,
+      ...book,
+      chapterOrder: latestOnDisk ? latestOnDisk.chapterOrder : book.chapterOrder
+    })
+  })
 }
 
 export async function reorderSeriesBooks(

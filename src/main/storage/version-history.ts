@@ -30,14 +30,17 @@ export interface CreateSnapshotOptions {
   maxTotalSnapshots?: number
 }
 
-export function computeChapterContentHash(chapter: Pick<
-  Chapter,
-  'title' | 'status' | 'notes' | 'content' | 'sceneBeats'
->): string {
+export function computeChapterContentHash(
+  chapter: Pick<
+    Chapter,
+    'title' | 'status' | 'notes' | 'content' | 'sceneBeats' | 'wordCountGoal'
+  >
+): string {
   const canonical = JSON.stringify({
     title: chapter.title,
     status: chapter.status,
     notes: chapter.notes ?? '',
+    wordCountGoal: chapter.wordCountGoal ?? null,
     content: chapter.content,
     sceneBeats: chapter.sceneBeats ?? []
   })
