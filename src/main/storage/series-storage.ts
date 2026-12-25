@@ -1,21 +1,29 @@
 import { nanoid } from 'nanoid'
 import { DEFAULT_SERIES_BIBLE_CATEGORIES } from '@shared/types'
 import type { Series, SeriesInput } from '@shared/types'
-import { ensureDir, listDirectoryEntries, readJson, writeJsonAtomic } from './storage-engine'
+import {
+  ensureDir,
+  listSubdirectories,
+  readJson,
+  withFileLock,
+  writeJsonAtomic
+} from './storage-engine'
 import { getSeriesDir, getSeriesFilePath, getSeriesRoot } from './path-utils'
 
 export async function listSeries(storagePath: string): Promise<Series[]> {
   const seriesRoot = getSeriesRoot(storagePath)
-  const seriesIds = await listDirectoryEntries(seriesRoot)
+  const seriesIds = await listSubdirectories(seriesRoot)
   const seriesEntries = await Promise.all(
-    seriesIds.map(async (seriesId) => {
-      const filePath = getSeriesFilePath(storagePath, seriesId)
-      try {
-        return await readJson<Series>(filePath)
-      } catch {
-        return undefined
-      }
-    })
+    seriesIds
+      .filter((id) => !id.startsWith('.'))
+      .map(async (seriesId) => {
+        const filePath = getSeriesFilePath(storagePath, seriesId)
+        try {
+          return await readJson<Series>(filePath)
+        } catch {
+          return undefined
+        }
+      })
   )
 
   return seriesEntries
@@ -49,10 +57,13 @@ export async function createSeries(storagePath: string, input: SeriesInput): Pro
 }
 
 export async function updateSeries(storagePath: string, series: Series): Promise<Series> {
-  const updated = {
-    ...series,
-    updatedAt: new Date().toISOString()
-  }
-  await writeJsonAtomic(getSeriesFilePath(storagePath, series.id), updated)
-  return updated
+  const filePath = getSeriesFilePath(storagePath, series.id)
+  return withFileLock(filePath, async () => {
+    const updated = {
+      ...series,
+      updatedAt: new Date().toISOString()
+    }
+    await writeJsonAtomic(filePath, updated)
+    return updated
+  })
 }

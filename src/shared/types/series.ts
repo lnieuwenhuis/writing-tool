@@ -45,6 +45,8 @@ export interface Chapter {
   sortOrder: number
   createdAt: string
   updatedAt: string
+  revision?: number
+  contentHash?: string
   sceneBeats: SceneBeat[]
   content: JSONContent
   notes?: string

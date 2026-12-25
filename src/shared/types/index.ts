@@ -1,5 +1,6 @@
 export * from './bible'
 export * from './constants'
+export * from './history'
 export * from './ipc'
 export * from './progress'
 export * from './series'

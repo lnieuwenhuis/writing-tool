@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, Menu } from 'electron'
+import { app, shell, BrowserWindow, Menu, ipcMain } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { APP_COPYRIGHT, APP_NAME, APP_WEBSITE } from '@shared/app-metadata'
@@ -6,6 +6,8 @@ import { buildAppMenu } from './menu'
 import { registerIpcHandlers } from './ipc/handlers'
 import { attachWindowStatePersistence, getSavedWindowState } from './window-state'
 import icon from '../../resources/icon.png?asset'
+
+const FLUSH_BEFORE_CLOSE_TIMEOUT_MS = 3000
 
 async function createWindow(): Promise<void> {
   const savedWindowState = await getSavedWindowState()
@@ -31,6 +33,55 @@ async function createWindow(): Promise<void> {
   if (savedWindowState.isMaximized) {
     mainWindow.maximize()
   }
+
+  let flushInProgress = false
+  let readyToClose = false
+
+  mainWindow.on('close', (event) => {
+    if (readyToClose || mainWindow.isDestroyed()) {
+      return
+    }
+
+    if (flushInProgress) {
+      event.preventDefault()
+      return
+    }
+
+    event.preventDefault()
+    flushInProgress = true
+
+    const finishClose = (): void => {
+      if (readyToClose) {
+        return
+      }
+      readyToClose = true
+      flushInProgress = false
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.close()
+      }
+    }
+
+    const timeout = setTimeout(finishClose, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
+
+    const onFlushDone = (replyEvent: Electron.IpcMainEvent): void => {
+      if (replyEvent.sender !== mainWindow.webContents) {
+        return
+      }
+      clearTimeout(timeout)
+      ipcMain.removeListener('app:flush-complete', onFlushDone)
+      finishClose()
+    }
+
+    ipcMain.on('app:flush-complete', onFlushDone)
+
+    if (!mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send('app:flush-before-close')
+    } else {
+      clearTimeout(timeout)
+      ipcMain.removeListener('app:flush-complete', onFlushDone)
+      finishClose()
+    }
+  })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)

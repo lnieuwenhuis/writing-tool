@@ -1,22 +1,36 @@
-import type { WorkspaceSnapshot } from '@shared/types'
-import type { DriveDetectionResult } from '@shared/types'
+import type { DriveDetectionResult, WorkspaceSnapshot } from '@shared/types'
 import { listBooks } from './book-storage'
 import { listChapterSummaries } from './chapter-storage'
 import { seedWorkspaceFromFolderStructure } from './folder-import'
 import { listRecentSessions } from './session-storage'
 import { listSeries } from './series-storage'
 import { loadSettings } from './settings-storage'
+import {
+  directoryExists,
+  getRecordedHealthIssues
+} from './storage-engine'
+
+const seededStoragePaths = new Set<string>()
 
 export async function loadWorkspaceSnapshot(
   storagePath: string,
-  driveDetection: DriveDetectionResult
+  driveDetection: DriveDetectionResult,
+  options: { seedFolders?: boolean } = {}
 ): Promise<WorkspaceSnapshot> {
-  const settings = await loadSettings(storagePath)
-  if (!settings) {
-    throw new Error('Settings file not found for workspace')
+  if (!(await directoryExists(storagePath))) {
+    throw new Error(`WORKSPACE_MISSING:${storagePath}`)
   }
 
-  await seedWorkspaceFromFolderStructure(storagePath)
+  const settings = await loadSettings(storagePath)
+  if (!settings) {
+    throw new Error(`WORKSPACE_MISSING:${storagePath}`)
+  }
+
+  if (options.seedFolders || !seededStoragePaths.has(storagePath)) {
+    seededStoragePaths.add(storagePath)
+    await seedWorkspaceFromFolderStructure(storagePath)
+  }
+
   const series = await listSeries(storagePath)
   const books = (
     await Promise.all(series.map((seriesEntry) => listBooks(storagePath, seriesEntry.id)))
@@ -27,6 +41,7 @@ export async function loadWorkspaceSnapshot(
     )
   ).flat()
   const recentSessions = await listRecentSessions(storagePath)
+  const warnings = getRecordedHealthIssues()
 
   return {
     settings,
@@ -34,6 +49,7 @@ export async function loadWorkspaceSnapshot(
     books,
     chapters,
     driveDetection,
-    recentSessions
+    recentSessions,
+    warnings: warnings.length > 0 ? warnings : undefined
   }
 }

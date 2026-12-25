@@ -6,6 +6,7 @@ import { listChapters, updateChapter } from '../storage/chapter-storage'
 import { listBooks } from '../storage/book-storage'
 import { listSeries } from '../storage/series-storage'
 import { readJson } from '../storage/storage-engine'
+import { createChapterSnapshot } from '../storage/version-history'
 import { DriveClient } from './drive-client'
 import { htmlToTipTap } from './docs-converter'
 import { htmlToStructuredText } from './html-import'
@@ -28,7 +29,8 @@ export async function syncImportedGoogleDocs(
   const summary: GoogleImportSummary = {
     chaptersImported: 0,
     bibleEntriesUpserted: 0,
-    bibleEntriesRemoved: 0
+    bibleEntriesRemoved: 0,
+    warnings: []
   }
 
   const seriesList = await listSeries(storagePath)
@@ -52,17 +54,29 @@ export async function syncImportedGoogleDocs(
           continue
         }
 
-        const html = await driveClient.exportDocAs(pointer.docId, 'text/html')
-        if (!shouldImportChapterContent(chapter, html)) {
-          continue
-        }
+        try {
+          const html = await driveClient.exportDocAs(pointer.docId, 'text/html')
+          if (!shouldImportChapterContent(chapter, html)) {
+            continue
+          }
 
-        await updateChapter(storagePath, {
-          ...chapter,
-          content: htmlToTipTap(html),
-          notes: appendImportMarker(chapter.notes)
-        })
-        summary.chaptersImported += 1
+          await createChapterSnapshot(storagePath, chapter, 'pre-sync', {
+            label: 'Before Google Docs import'
+          })
+
+          await updateChapter(storagePath, {
+            ...chapter,
+            content: htmlToTipTap(html),
+            notes: appendImportMarker(chapter.notes)
+          })
+          summary.chaptersImported += 1
+        } catch (error) {
+          summary.warnings?.push(
+            `Failed to import chapter "${chapter.title}": ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+        }
       }
     }
 
@@ -80,6 +94,7 @@ export async function syncImportedGoogleDocs(
     })
     summary.bibleEntriesUpserted += nextSeriesSummary.bibleEntriesUpserted
     summary.bibleEntriesRemoved += nextSeriesSummary.bibleEntriesRemoved
+    summary.warnings?.push(...nextSeriesSummary.warnings)
 
     for (const book of books) {
       const bookBibleEntries = await listBibleEntries({
@@ -98,6 +113,7 @@ export async function syncImportedGoogleDocs(
       })
       summary.bibleEntriesUpserted += nextBookSummary.bibleEntriesUpserted
       summary.bibleEntriesRemoved += nextBookSummary.bibleEntriesRemoved
+      summary.warnings?.push(...nextBookSummary.warnings)
     }
   }
 
@@ -111,15 +127,21 @@ async function syncBibleScope(input: {
   seriesId: string
   bookId?: string
   bibleEntries: BibleEntry[]
-}): Promise<Pick<GoogleImportSummary, 'bibleEntriesUpserted' | 'bibleEntriesRemoved'>> {
+}): Promise<{
+  bibleEntriesUpserted: number
+  bibleEntriesRemoved: number
+  warnings: string[]
+}> {
   const pointerEntries = input.bibleEntries.filter(
     (entry) =>
       entry.tags.includes('imported') &&
       entry.tags.includes('google-doc') &&
       !entry.tags.includes('parsed-doc')
   )
+  const existingById = new Map(input.bibleEntries.map((entry) => [entry.id, entry]))
   let upserted = 0
   let removed = 0
+  const warnings: string[] = []
 
   for (const pointerEntry of pointerEntries) {
     const sourcePath = extractSourcePathFromFields(pointerEntry.fields)
@@ -132,53 +154,63 @@ async function syncBibleScope(input: {
       continue
     }
 
-    const html = await input.driveClient.exportDocAs(pointer.docId, 'text/html')
-    if (!html.trim()) {
-      continue
-    }
+    try {
+      const html = await input.driveClient.exportDocAs(pointer.docId, 'text/html')
+      if (!html.trim()) {
+        continue
+      }
 
-    const markdown = htmlToStructuredText(html)
-    const parsedEntries = parseBibleMarkdown({
-      markdown,
-      scope: input.scope,
-      seriesId: input.seriesId,
-      bookId: input.bookId,
-      sourceDocId: pointer.docId,
-      sourceName: pointerEntry.name
-    })
-    const nextIds = new Set(parsedEntries.map((entry) => entry.id))
-
-    for (const parsedEntry of parsedEntries) {
-      await saveBibleEntry(input.storagePath, {
-        ...parsedEntry,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      })
-      upserted += 1
-    }
-
-    const staleEntries = input.bibleEntries.filter(
-      (entry) =>
-        entry.tags.includes('parsed-doc') &&
-        entry.tags.includes(`source-doc-id:${pointer.docId}`) &&
-        !nextIds.has(entry.id)
-    )
-
-    for (const staleEntry of staleEntries) {
-      await deleteBibleEntry({
-        storagePath: input.storagePath,
+      const markdown = htmlToStructuredText(html)
+      const parsedEntries = parseBibleMarkdown({
+        markdown,
         scope: input.scope,
         seriesId: input.seriesId,
         bookId: input.bookId,
-        entryId: staleEntry.id
+        sourceDocId: pointer.docId,
+        sourceName: pointerEntry.name
       })
-      removed += 1
+      const nextIds = new Set(parsedEntries.map((entry) => entry.id))
+
+      for (const parsedEntry of parsedEntries) {
+        const prior = existingById.get(parsedEntry.id)
+        await saveBibleEntry(input.storagePath, {
+          ...parsedEntry,
+          createdAt: prior?.createdAt ?? new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        })
+        upserted += 1
+      }
+
+      const staleEntries = input.bibleEntries.filter(
+        (entry) =>
+          entry.tags.includes('parsed-doc') &&
+          entry.tags.includes(`source-doc-id:${pointer.docId}`) &&
+          !nextIds.has(entry.id)
+      )
+
+      for (const staleEntry of staleEntries) {
+        await deleteBibleEntry({
+          storagePath: input.storagePath,
+          scope: input.scope,
+          seriesId: input.seriesId,
+          bookId: input.bookId,
+          entryId: staleEntry.id
+        })
+        removed += 1
+      }
+    } catch (error) {
+      warnings.push(
+        `Failed to sync bible "${pointerEntry.name}": ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
     }
   }
 
   return {
     bibleEntriesUpserted: upserted,
-    bibleEntriesRemoved: removed
+    bibleEntriesRemoved: removed,
+    warnings
   }
 }
 

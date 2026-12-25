@@ -1,14 +1,19 @@
 import { useEffect } from 'react'
+import { AlertTriangle, X } from 'lucide-react'
 import { APP_NAME } from '@shared/app-metadata'
 import { AppShell } from './components/layout/AppShell'
+import { MissingWorkspaceView } from './components/setup/MissingWorkspaceView'
 import { SetupWizard } from './components/setup/SetupWizard'
 import { useAppStore } from './stores/use-app-store'
 
 function App(): JSX.Element {
   const bootstrapping = useAppStore((state) => state.bootstrapping)
   const setupCompleted = useAppStore((state) => state.setupCompleted)
+  const workspaceMissing = useAppStore((state) => state.workspaceMissing)
   const settings = useAppStore((state) => state.settings)
   const error = useAppStore((state) => state.error)
+  const saveWarning = useAppStore((state) => state.saveWarning)
+  const workspaceWarnings = useAppStore((state) => state.workspaceWarnings)
   const bootstrapApp = useAppStore((state) => state.bootstrapApp)
   const saveCurrentChapter = useAppStore((state) => state.saveCurrentChapter)
   const createChapter = useAppStore((state) => state.createChapter)
@@ -16,10 +21,25 @@ function App(): JSX.Element {
   const toggleFocusMode = useAppStore((state) => state.toggleFocusMode)
   const setCenterView = useAppStore((state) => state.setCenterView)
   const openAdjacentChapter = useAppStore((state) => state.openAdjacentChapter)
+  const dismissError = useAppStore((state) => state.dismissError)
+  const dismissSaveWarning = useAppStore((state) => state.dismissSaveWarning)
+  const dismissWorkspaceWarnings = useAppStore((state) => state.dismissWorkspaceWarnings)
 
   useEffect(() => {
     void bootstrapApp()
   }, [bootstrapApp])
+
+  useEffect(() => {
+    const unsubscribe = window.lifecycleEvents?.onFlushBeforeClose(async () => {
+      const state = useAppStore.getState()
+      if (state.isChapterDirty && state.currentChapter && !state.chapterConflict) {
+        await state.saveCurrentChapter()
+      }
+    })
+    return () => {
+      unsubscribe?.()
+    }
+  }, [])
 
   useEffect(() => {
     if (!settings) {
@@ -45,7 +65,7 @@ function App(): JSX.Element {
   }, [settings])
 
   useEffect(() => {
-    if (!setupCompleted || !settings) {
+    if (!setupCompleted || !settings || workspaceMissing) {
       return
     }
 
@@ -55,7 +75,13 @@ function App(): JSX.Element {
         return
       }
 
-      if (state.bootstrapping || state.loadingWorkspace || state.isChapterDirty || state.saveState === 'saving') {
+      if (
+        state.bootstrapping ||
+        state.loadingWorkspace ||
+        state.isChapterDirty ||
+        state.saveState === 'saving' ||
+        state.saveState === 'conflict'
+      ) {
         return
       }
 
@@ -72,7 +98,7 @@ function App(): JSX.Element {
       window.removeEventListener('focus', syncWorkspace)
       document.removeEventListener('visibilitychange', syncWorkspace)
     }
-  }, [settings?.autoSaveIntervalMs, setupCompleted])
+  }, [settings?.autoSaveIntervalMs, setupCompleted, workspaceMissing])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -159,19 +185,85 @@ function App(): JSX.Element {
     )
   }
 
+  if (workspaceMissing) {
+    return <MissingWorkspaceView />
+  }
+
   if (!setupCompleted || !settings) {
     return <SetupWizard />
   }
 
   return (
-    <>
+    <div className="flex h-full flex-col overflow-hidden">
       {error ? (
-        <div className="absolute inset-x-0 top-0 z-50 bg-danger/10 px-4 py-2 text-center text-sm text-danger">
-          {error}
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-danger/30 bg-danger/10 px-4 py-2 text-sm text-danger"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={dismissError}
+            className="rounded-lg p-1 hover:bg-danger/10"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       ) : null}
-      <AppShell />
-    </>
+
+      {saveWarning ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2 text-sm text-warning"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{saveWarning}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss warning"
+            onClick={dismissSaveWarning}
+            className="rounded-lg p-1 hover:bg-warning/10"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+
+      {workspaceWarnings.length > 0 ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              Workspace recovery notice: {workspaceWarnings[0].message}
+              {workspaceWarnings.length > 1
+                ? ` (+${workspaceWarnings.length - 1} more)`
+                : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss workspace warnings"
+            onClick={dismissWorkspaceWarnings}
+            className="rounded-lg p-1 hover:bg-warning/10"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1">
+        <AppShell />
+      </div>
+    </div>
   )
 }
 

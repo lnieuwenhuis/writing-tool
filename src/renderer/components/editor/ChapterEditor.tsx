@@ -4,20 +4,24 @@ import Placeholder from '@tiptap/extension-placeholder'
 import CharacterCount from '@tiptap/extension-character-count'
 import { nanoid } from 'nanoid'
 import {
+  AlertTriangle,
   Bold,
   Heading1,
   Heading2,
   Heading3,
+  History,
   Italic,
   List,
   ListOrdered,
   Quote,
   Redo2,
+  RefreshCcw,
   Undo2
 } from 'lucide-react'
 import {
   EMPTY_DOC,
   reconcileSceneBeatsWithContent,
+  type Chapter,
   type SceneBeat
 } from '@shared/types'
 import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
@@ -25,24 +29,47 @@ import { formatDateLabel } from '@shared/utils'
 import { Button, EmptyState, Input, Select } from '../common/ui'
 import { useAppStore, getChapterStatusLabel } from '@renderer/stores/use-app-store'
 import { cn } from '@renderer/lib/cn'
+import { ChapterHistoryModal } from './ChapterHistoryModal'
 import { SceneDivider } from './extensions/SceneDivider'
 
 export function ChapterEditor(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
+
+  if (!currentChapter) {
+    return (
+      <div className="flex h-full items-center justify-center px-8">
+        <div className="w-full max-w-2xl">
+          <EmptyState
+            title="Open a chapter to draft"
+            description="Your scene beats, editor, word count, and status controls appear here."
+          />
+        </div>
+      </div>
+    )
+  }
+
+  return <ChapterEditorWorkspace key={currentChapter.id} currentChapter={currentChapter} />
+}
+
+function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter }): JSX.Element {
   const isChapterDirty = useAppStore((state) => state.isChapterDirty)
   const recentSessions = useAppStore((state) => state.recentSessions)
   const settings = useAppStore((state) => state.settings)
   const saveState = useAppStore((state) => state.saveState)
   const saveError = useAppStore((state) => state.saveError)
+  const saveErrorChapterId = useAppStore((state) => state.saveErrorChapterId)
+  const chapterConflict = useAppStore((state) => state.chapterConflict)
   const updateCurrentChapter = useAppStore((state) => state.updateCurrentChapter)
   const saveCurrentChapter = useAppStore((state) => state.saveCurrentChapter)
+  const resolveChapterConflict = useAppStore((state) => state.resolveChapterConflict)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const chapterContentKey = useMemo(
-    () => JSON.stringify(currentChapter?.content ?? EMPTY_DOC),
-    [currentChapter?.content]
+    () => JSON.stringify(currentChapter.content ?? EMPTY_DOC),
+    [currentChapter.content]
   )
 
   const editor = useEditor({
-    content: currentChapter?.content ?? EMPTY_DOC,
+    content: currentChapter.content ?? EMPTY_DOC,
     extensions: [
       ...createRichTextBaseExtensions({
         sceneDividerExtension: SceneDivider
@@ -70,7 +97,7 @@ export function ChapterEditor(): JSX.Element {
   })
 
   useEffect(() => {
-    if (!editor || !currentChapter || isChapterDirty) {
+    if (!editor || isChapterDirty) {
       return
     }
 
@@ -80,10 +107,10 @@ export function ChapterEditor(): JSX.Element {
     }
 
     editor.commands.setContent(nextContent, false)
-  }, [chapterContentKey, currentChapter?.id, editor, isChapterDirty])
+  }, [chapterContentKey, currentChapter.id, editor, isChapterDirty])
 
   useEffect(() => {
-    if (!currentChapter || !settings) {
+    if (!settings || !isChapterDirty || saveState === 'conflict' || saveState === 'error') {
       return
     }
 
@@ -92,11 +119,14 @@ export function ChapterEditor(): JSX.Element {
     }, settings.autoSaveIntervalMs)
 
     return () => window.clearTimeout(timeout)
-  }, [currentChapter, saveCurrentChapter, settings])
+  }, [currentChapter, isChapterDirty, saveCurrentChapter, saveState, settings])
 
   useEffect(() => {
     const onBlur = (): void => {
-      void saveCurrentChapter()
+      const state = useAppStore.getState()
+      if (state.isChapterDirty && state.saveState !== 'conflict') {
+        void saveCurrentChapter()
+      }
     }
     window.addEventListener('blur', onBlur)
     return () => window.removeEventListener('blur', onBlur)
@@ -107,10 +137,10 @@ export function ChapterEditor(): JSX.Element {
   const recentEntries = recentSessions.slice(0, 5)
 
   const beatSummary = useMemo(
-    () => currentChapter?.sceneBeats.filter((beat) => beat.status === 'done').length ?? 0,
-    [currentChapter?.sceneBeats]
+    () => currentChapter.sceneBeats.filter((beat) => beat.status === 'done').length,
+    [currentChapter.sceneBeats]
   )
-  const beatProgressLabel = currentChapter?.sceneBeats.length
+  const beatProgressLabel = currentChapter.sceneBeats.length
     ? `${beatSummary}/${currentChapter.sceneBeats.length} beats done`
     : 'No scene beats yet'
 
@@ -128,7 +158,7 @@ export function ChapterEditor(): JSX.Element {
   }
 
   const handleAddBeat = (): void => {
-    if (!editor || !currentChapter) {
+    if (!editor) {
       return
     }
 
@@ -162,18 +192,8 @@ export function ChapterEditor(): JSX.Element {
     }, 0)
   }
 
-  if (!currentChapter) {
-    return (
-      <div className="flex h-full items-center justify-center px-8">
-        <div className="w-full max-w-2xl">
-          <EmptyState
-            title="Open a chapter to draft"
-            description="Your scene beats, editor, word count, and status controls appear here."
-          />
-        </div>
-      </div>
-    )
-  }
+  const showErrorForCurrentChapter =
+    saveState === 'error' && (!saveErrorChapterId || saveErrorChapterId === currentChapter.id)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -192,9 +212,13 @@ export function ChapterEditor(): JSX.Element {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Button variant="secondary" onClick={handleAddBeat} disabled={!editor}>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="secondary" type="button" onClick={handleAddBeat} disabled={!editor}>
               Add Beat
+            </Button>
+            <Button variant="secondary" type="button" onClick={() => setHistoryOpen(true)}>
+              <History className="mr-2 h-4 w-4" />
+              History
             </Button>
             <Select
               value={currentChapter.status}
@@ -207,14 +231,79 @@ export function ChapterEditor(): JSX.Element {
               <option value="written">Written</option>
               <option value="revised">Revised</option>
             </Select>
-            <div className="min-w-[120px] text-right text-sm text-textMuted">
-              {saveState === 'saving' ? 'Saving...' : null}
-              {saveState === 'saved' ? 'Saved' : null}
-              {saveState === 'error' ? (saveError ?? 'Save failed') : null}
+            <div className="flex min-w-[140px] items-center justify-end gap-2 text-right text-sm">
+              {saveState === 'saving' ? <span className="text-textMuted">Saving...</span> : null}
+              {saveState === 'saved' && !isChapterDirty ? (
+                <span className="text-success">Saved</span>
+              ) : null}
+              {saveState === 'idle' && isChapterDirty ? (
+                <span className="text-warning">Unsaved changes</span>
+              ) : null}
+              {saveState === 'conflict' ? (
+                <span className="font-medium text-warning">Conflict detected</span>
+              ) : null}
+              {showErrorForCurrentChapter ? (
+                <>
+                  <span className="text-danger" title={saveError}>
+                    Save failed
+                  </span>
+                  <Button
+                    variant="secondary"
+                    type="button"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void saveCurrentChapter()}
+                  >
+                    <RefreshCcw className="mr-1 h-3 w-3" />
+                    Retry
+                  </Button>
+                </>
+              ) : null}
             </div>
           </div>
         </div>
       </div>
+
+      {chapterConflict ? (
+        <div
+          role="alert"
+          className="border-b border-warning/40 bg-warning/10 px-6 py-4 text-sm text-text"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+              <div>
+                <div className="font-semibold">External edit conflict detected</div>
+                <p className="mt-1 text-textMuted">{chapterConflict.message}</p>
+                <div className="mt-2 flex flex-wrap gap-4 text-xs text-textMuted">
+                  <span>Your draft: {currentChapter.wordCount} words</span>
+                  <span>
+                    Disk version: {chapterConflict.diskChapter.wordCount} words (updated{' '}
+                    {new Date(chapterConflict.diskChapter.updatedAt).toLocaleString()})
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                onClick={() => void resolveChapterConflict('keep-mine')}
+              >
+                Keep My Version
+              </Button>
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => void resolveChapterConflict('use-disk')}
+              >
+                Load Disk Version
+              </Button>
+              <Button variant="ghost" type="button" onClick={() => setHistoryOpen(true)}>
+                Inspect History
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="border-b border-border bg-panel px-6 py-3">
         <Toolbar editor={editor} onSave={() => void saveCurrentChapter()} />
@@ -247,6 +336,8 @@ export function ChapterEditor(): JSX.Element {
           </div>
         </div>
       </div>
+
+      <ChapterHistoryModal open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   )
 }
