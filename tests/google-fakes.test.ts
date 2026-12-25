@@ -26,6 +26,7 @@ interface FakeGoogleState {
   exportedDocHtmlById: Record<string, string>
   updatedDocs: Array<{ docId: string; body: string }>
   docsBatchUpdates: Array<{ docId: string; body: unknown }>
+  docRevisionById: Record<string, string>
   failExportDocId?: string
   omitRefreshTokenOnAuthCode?: boolean
   userinfoEmail?: string
@@ -88,13 +89,14 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       const fileMetaMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
       if (fileMetaMatch && req.method === 'GET') {
         const docId = decodeURIComponent(fileMetaMatch[1])
+        const rev = state.docRevisionById[docId] ?? 'rev-1'
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
         res.end(
           JSON.stringify({
             id: docId,
             modifiedTime: '2026-12-26T00:00:00.000Z',
-            headRevisionId: 'rev-1'
+            headRevisionId: rev
           })
         )
         return
@@ -125,9 +127,17 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
       if (uploadMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
         const docId = decodeURIComponent(uploadMatch[1])
         state.updatedDocs.push({ docId, body: rawBody })
+        const nextRev = `rev-${state.updatedDocs.length + 1}`
+        state.docRevisionById[docId] = nextRev
         res.statusCode = 200
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ id: docId }))
+        res.end(
+          JSON.stringify({
+            id: docId,
+            modifiedTime: new Date().toISOString(),
+            headRevisionId: nextRev
+          })
+        )
         return
       }
 
@@ -195,7 +205,8 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
       tokenRequests: [],
       exportedDocHtmlById: {},
       updatedDocs: [],
-      docsBatchUpdates: []
+      docsBatchUpdates: [],
+      docRevisionById: {}
     }
     const started = await startFakeGoogleServer(fakeState)
     fakeServer = started.server
@@ -488,5 +499,17 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
     expect(fakeState.updatedDocs[0].body).toContain('[Level Up!]')
     expect(fakeState.docsBatchUpdates).toHaveLength(1)
     expect(fakeState.docsBatchUpdates[0].docId).toBe('doc-ch-1')
+
+    // Re-read chapter after export and confirm a second consecutive export succeeds (baseline updated!)
+    const afterFirstExport = await getChapter(storagePath, series.id, book.id, ch1Summary.id)
+    expect(afterFirstExport.notes).toContain('[google-doc-rev:rev-2]')
+    const exportedSecondTime = await exportChapterToSourceGoogleDoc(
+      storagePath,
+      { ...afterFirstExport, content: chapterWithTable.content },
+      settings,
+      { endpoints }
+    )
+    expect(exportedSecondTime).toBe(true)
+    expect(fakeState.updatedDocs).toHaveLength(2)
   })
 })

@@ -38,6 +38,7 @@ export interface CreateSnapshotOptions {
   minAutoWordDelta?: number
   maxAutoSnapshots?: number
   maxTotalSnapshots?: number
+  protectedSnapshotIds?: string[]
 }
 
 export function computeChapterContentHash(
@@ -125,13 +126,14 @@ export async function createChapterSnapshot(
 
     const summary = toSnapshotSummary(snapshot)
     const updatedSnapshots = sortSummariesDesc([summary, ...index.snapshots])
+    const protectedIds = new Set<string>([snapshotId, ...(options.protectedSnapshotIds ?? [])])
     const prunedSnapshots = await pruneSnapshotsUnlocked(
       storagePath,
       chapter.id,
       updatedSnapshots,
       options.maxAutoSnapshots ?? DEFAULT_MAX_AUTO_SNAPSHOTS,
       options.maxTotalSnapshots ?? DEFAULT_MAX_TOTAL_SNAPSHOTS,
-      snapshotId
+      protectedIds
     )
 
     await writeHistoryIndexUnlocked(storagePath, chapter.id, {
@@ -184,12 +186,28 @@ async function loadOrRebuildHistoryIndexUnlocked(
       parsed &&
       parsed.version === 1 &&
       typeof parsed.nextSeq === 'number' &&
+      Number.isInteger(parsed.nextSeq) &&
+      parsed.nextSeq >= 0 &&
       Array.isArray(parsed.snapshots) &&
       parsed.snapshots.length === snapshotFiles.length
     ) {
       const fileIds = new Set(snapshotFiles.map((filePath) => basename(filePath, '.json')))
-      const indexMatchesDisk = parsed.snapshots.every((snap) => snap?.id && fileIds.has(snap.id))
-      if (indexMatchesDisk) {
+      const seenIds = new Set<string>()
+      let maxSeqInIndex = 0
+      const indexMatchesDisk = parsed.snapshots.every((snap) => {
+        if (!snap?.id || !fileIds.has(snap.id) || seenIds.has(snap.id)) {
+          return false
+        }
+        seenIds.add(snap.id)
+        if (typeof snap.seq === 'number') {
+          if (!Number.isInteger(snap.seq) || snap.seq < 0) {
+            return false
+          }
+          maxSeqInIndex = Math.max(maxSeqInIndex, snap.seq)
+        }
+        return true
+      })
+      if (indexMatchesDisk && parsed.nextSeq >= maxSeqInIndex) {
         return {
           version: 1,
           nextSeq: parsed.nextSeq,
@@ -246,9 +264,15 @@ async function writeHistoryIndexUnlocked(
 
 function sortSummariesDesc(summaries: ChapterSnapshotSummary[]): ChapterSnapshotSummary[] {
   return [...summaries].sort((left, right) => {
-    // Prefer monotonic sequence numbers when both have them so clock jumps never invert retention order.
-    if (typeof left.seq === 'number' && typeof right.seq === 'number' && left.seq !== right.seq) {
-      return right.seq - left.seq
+    const leftHasSeq = typeof left.seq === 'number'
+    const rightHasSeq = typeof right.seq === 'number'
+    // Monotonically sequenced snapshots always sort newer than unsequenced legacy snapshots,
+    // preventing future-dated legacy checkpoints from outranking newly created safety backups.
+    if (leftHasSeq && rightHasSeq && left.seq !== right.seq) {
+      return (right.seq as number) - (left.seq as number)
+    }
+    if (leftHasSeq !== rightHasSeq) {
+      return leftHasSeq ? -1 : 1
     }
     const timeDiff = Date.parse(right.createdAt) - Date.parse(left.createdAt)
     if (Number.isFinite(timeDiff) && timeDiff !== 0) {
@@ -264,14 +288,14 @@ async function pruneSnapshotsUnlocked(
   all: ChapterSnapshotSummary[],
   maxAutoSnapshots: number,
   maxTotalSnapshots: number,
-  protectedSnapshotId?: string
+  protectedIds: Set<string> = new Set()
 ): Promise<ChapterSnapshotSummary[]> {
   const autoSnapshots = all.filter((item) => item.reason === 'auto')
   const toDelete = new Set<string>()
 
   if (autoSnapshots.length > maxAutoSnapshots) {
     for (const stale of autoSnapshots.slice(maxAutoSnapshots)) {
-      if (stale.id !== protectedSnapshotId) {
+      if (!protectedIds.has(stale.id)) {
         toDelete.add(stale.id)
       }
     }
@@ -279,11 +303,11 @@ async function pruneSnapshotsUnlocked(
 
   const remaining = all.filter((item) => !toDelete.has(item.id))
   if (remaining.length > maxTotalSnapshots) {
-    // Evict disposable 'auto' snapshots first, and never evict the checkpoint created by the current operation.
+    // Evict disposable 'auto' snapshots first, and never evict checkpoints protected by the current operation.
     const excessCount = remaining.length - maxTotalSnapshots
     const evictionOrder = [
-      ...remaining.filter((item) => item.reason === 'auto' && item.id !== protectedSnapshotId).reverse(),
-      ...remaining.filter((item) => item.reason !== 'auto' && item.id !== protectedSnapshotId).reverse()
+      ...remaining.filter((item) => item.reason === 'auto' && !protectedIds.has(item.id)).reverse(),
+      ...remaining.filter((item) => item.reason !== 'auto' && !protectedIds.has(item.id)).reverse()
     ]
     for (const overflow of evictionOrder.slice(0, excessCount)) {
       toDelete.add(overflow.id)

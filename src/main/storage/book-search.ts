@@ -13,7 +13,7 @@ import { extractText } from '@shared/utils'
 import { listBibleEntries } from './bible-storage'
 import { listChapters, normalizeChapter } from './chapter-storage'
 import { getChapterFilePath } from './path-utils'
-import { fileExists, readJson, withFileLock, writeJsonAtomic } from './storage-engine'
+import { readJson, withFileLock, writeJsonAtomic } from './storage-engine'
 import { computeChapterContentHash, createChapterSnapshot } from './version-history'
 
 const MAX_SNIPPETS_PER_HIT = 5
@@ -173,10 +173,8 @@ export async function replaceInBookChapters(
 
     try {
       // Acquire per-chapter lock before reading, snapshotting, replacing, and writing so concurrent saves are never lost.
+      // Read directly without fileExists() so any chapter that becomes inaccessible fails into failedChapters instead of skipping silently.
       const outcome = await withFileLock(chapterPath, async () => {
-        if (!(await fileExists(chapterPath))) {
-          return { count: 0, snapshotId: undefined as string | undefined }
-        }
         const freshChapter = normalizeChapter(await readJson<Chapter>(chapterPath))
         const { content: nextContent, count } = replaceInTipTapNode(
           freshChapter.content,

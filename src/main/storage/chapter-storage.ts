@@ -12,6 +12,7 @@ import type {
 import { calculateWordCount, normalizeSceneBeat } from '@shared/utils'
 import {
   fileExists,
+  getRecordedHealthIssues,
   listJsonFiles,
   readJson,
   removeFile,
@@ -68,9 +69,19 @@ export async function listChapters(
     })
   )
 
-  return chapters
-    .filter((entry): entry is Chapter => Boolean(entry))
-    .sort((left, right) => {
+  const loaded = chapters.filter((entry): entry is Chapter => Boolean(entry))
+
+  if (options.strict && chapterOrder.length > 0) {
+    const loadedIds = new Set(loaded.map((chapter) => chapter.id))
+    const missingOrdered = chapterOrder.filter((id) => !loadedIds.has(id))
+    if (missingOrdered.length > 0) {
+      throw new Error(
+        `Missing or unreadable chapter(s) in book order: ${missingOrdered.join(', ')}`
+      )
+    }
+  }
+
+  return loaded.sort((left, right) => {
       const leftOrder = orderIndex.get(left.id)
       const rightOrder = orderIndex.get(right.id)
       if (leftOrder !== undefined && rightOrder !== undefined && leftOrder !== rightOrder) {
@@ -171,6 +182,42 @@ export async function patchChapterStatus(
     const nextChapter = normalizeChapter({
       ...existing,
       status: input.status,
+      revision: (existing.revision ?? 0) + 1,
+      updatedAt: new Date().toISOString()
+    })
+    await writeJsonAtomic(chapterPath, nextChapter)
+    return toChapterSummary(nextChapter)
+  })
+}
+
+export async function patchChapterNotes(
+  storagePath: string,
+  input: {
+    seriesId: string
+    bookId: string
+    chapterId: string
+    transformNotes: (currentNotes: string | undefined) => string
+  }
+): Promise<ChapterSummary | undefined> {
+  const chapterPath = getChapterFilePath(
+    storagePath,
+    input.seriesId,
+    input.bookId,
+    input.chapterId
+  )
+
+  return withFileLock(chapterPath, async () => {
+    if (!(await fileExists(chapterPath))) {
+      return undefined
+    }
+    const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+    const nextNotes = input.transformNotes(existing.notes)
+    if (nextNotes === existing.notes) {
+      return toChapterSummary(existing)
+    }
+    const nextChapter = normalizeChapter({
+      ...existing,
+      notes: nextNotes,
       revision: (existing.revision ?? 0) + 1,
       updatedAt: new Date().toISOString()
     })
@@ -359,7 +406,8 @@ export async function restoreChapterFromSnapshot(
         unsavedNormalized,
         'pre-restore',
         {
-          label: `Unsaved draft before restoring ${snapshot.label || snapshot.createdAt}`
+          label: `Unsaved draft before restoring ${snapshot.label || snapshot.createdAt}`,
+          protectedSnapshotIds: diskPreRestoreSnapshotId ? [diskPreRestoreSnapshotId] : undefined
         }
       )
       preRestoreSnapshotId = draftBackup?.id
@@ -419,7 +467,17 @@ export async function deleteChapter(
         if (code === 'ENOENT') {
           existingOnDisk = undefined
         } else if (error instanceof SyntaxError) {
-          // Corrupt file was already quarantined to .corrupt.*.bak by readJson.
+          // Verify quarantine actually preserved the corrupt file (moved it away or wrote a confirmed backupPath)
+          // before allowing deletion to proceed.
+          const stillOnDisk = await fileExists(chapterPath)
+          const hasConfirmedBackup = getRecordedHealthIssues().some(
+            (issue) => issue.kind === 'corrupt-file' && issue.path === chapterPath && Boolean(issue.backupPath)
+          )
+          if (stillOnDisk && !hasConfirmedBackup) {
+            throw new Error(
+              'Aborted chapter deletion: corrupt chapter file could not be backed up to quarantine.'
+            )
+          }
           existingOnDisk = undefined
         } else {
           // Abort deletion on transient I/O or permission errors rather than deleting without a backup.
@@ -433,7 +491,8 @@ export async function deleteChapter(
       const diskHash = existingOnDisk ? computeChapterContentHash(existingOnDisk) : undefined
 
       // Fail closed: if creating the promised backup snapshot fails (e.g. ENOSPC), abort deletion!
-      // Snapshot the disk version first and the unsaved draft second so the newest draft appears at snaps[0].
+      // Snapshot the disk version first and the unsaved draft second (protecting the first backup from eviction).
+      let diskBackupId: string | undefined
       if (existingOnDisk && (!unsavedNormalized || diskHash !== unsavedHash)) {
         const snap = await createChapterSnapshot(storagePath, existingOnDisk, 'manual', {
           label: `Backup before deleting "${existingOnDisk.title}"`
@@ -441,11 +500,13 @@ export async function deleteChapter(
         if (!snap) {
           throw new Error('Aborted chapter deletion: failed to create disk backup snapshot')
         }
+        diskBackupId = snap.id
       }
 
       if (unsavedNormalized) {
         const snap = await createChapterSnapshot(storagePath, unsavedNormalized, 'manual', {
-          label: `Backup before deleting "${unsavedNormalized.title}"`
+          label: `Backup before deleting "${unsavedNormalized.title}"`,
+          protectedSnapshotIds: diskBackupId ? [diskBackupId] : undefined
         })
         if (!snap) {
           throw new Error('Aborted chapter deletion: failed to create backup snapshot')

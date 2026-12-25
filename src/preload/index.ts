@@ -35,24 +35,27 @@ type FlushResult =
 
 const lifecycleEvents = {
   onFlushBeforeClose: (callback: () => Promise<FlushResult> | FlushResult): (() => void) => {
-    const listener = (): void => {
+    const listener = (_event: Electron.IpcRendererEvent, request?: { attemptId?: number }): void => {
+      const attemptId = request?.attemptId
       void Promise.resolve(callback())
         .then((result) => {
           if (result === false) {
             ipcRenderer.send('app:flush-complete', {
+              attemptId,
               ok: false,
               reason: 'Your latest changes could not be saved.'
             })
             return
           }
           if (result && typeof result === 'object' && 'ok' in result) {
-            ipcRenderer.send('app:flush-complete', result)
+            ipcRenderer.send('app:flush-complete', { attemptId, ...result })
             return
           }
-          ipcRenderer.send('app:flush-complete', { ok: true })
+          ipcRenderer.send('app:flush-complete', { attemptId, ok: true })
         })
         .catch((error) => {
           ipcRenderer.send('app:flush-complete', {
+            attemptId,
             ok: false,
             reason: error instanceof Error ? error.message : String(error)
           })

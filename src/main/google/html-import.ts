@@ -51,16 +51,30 @@ function safeFromCodePoint(codePoint: number): string {
   return String.fromCodePoint(codePoint)
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'"
+}
+
 function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&#x27;/gi, "'")
-    .replace(/&#x2F;/gi, '/')
-    .replace(/&#(\d+);/g, (_match, code) => safeFromCodePoint(Number.parseInt(code, 10)))
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code) => safeFromCodePoint(Number.parseInt(code, 16)))
+  // Single-pass decoding so "&amp;lt;tag&amp;gt;" decodes once to "&lt;tag&gt;" rather than recursively.
+  return value.replace(
+    /&(?:#x([0-9a-f]+)|#(\d+)|(nbsp|amp|lt|gt|quot|apos));/gi,
+    (match, hexCode?: string, decCode?: string, named?: string) => {
+      if (hexCode) {
+        return safeFromCodePoint(Number.parseInt(hexCode, 16))
+      }
+      if (decCode) {
+        return safeFromCodePoint(Number.parseInt(decCode, 10))
+      }
+      if (named) {
+        return NAMED_ENTITIES[named.toLowerCase()] ?? match
+      }
+      return match
+    }
+  )
 }

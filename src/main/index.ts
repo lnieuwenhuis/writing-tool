@@ -87,6 +87,8 @@ async function createWindow(): Promise<void> {
 
   let flushInProgress = false
   let readyToClose = false
+  let flushAttemptSeq = 0
+  let activeFlushAttemptId: number | null = null
 
   mainWindow.on('close', (event) => {
     if (readyToClose || mainWindow.isDestroyed()) {
@@ -108,6 +110,7 @@ async function createWindow(): Promise<void> {
         clearTimeout(timeout)
         timeout = undefined
       }
+      activeFlushAttemptId = null
       ipcMain.removeListener('app:flush-complete', onFlushDone)
     }
 
@@ -164,7 +167,14 @@ async function createWindow(): Promise<void> {
           filters: [{ name: 'JSON Recovery File', extensions: ['json'] }]
         })
         if (!saveResult.canceled && saveResult.filePath) {
-          await fs.writeFile(saveResult.filePath, fallbackChapterJson, 'utf-8').catch(() => undefined)
+          try {
+            await fs.writeFile(saveResult.filePath, fallbackChapterJson, 'utf-8')
+          } catch (writeError) {
+            dialog.showErrorBox(
+              'Failed to Save Recovery Copy',
+              writeError instanceof Error ? writeError.message : String(writeError)
+            )
+          }
         }
         flushInProgress = false
         isAppQuitting = false
@@ -184,9 +194,19 @@ async function createWindow(): Promise<void> {
 
     const onFlushDone = (
       replyEvent: Electron.IpcMainEvent,
-      payload?: { ok?: boolean; reason?: string; fallbackChapterJson?: string }
+      payload?: {
+        attemptId?: number
+        ok?: boolean
+        reason?: string
+        fallbackChapterJson?: string
+      }
     ): void => {
       if (replyEvent.sender !== mainWindow.webContents) {
+        return
+      }
+      // Correlate replies with the active flush attempt so delayed replies from a previous timed-out
+      // or cancelled attempt can never close the window.
+      if (activeFlushAttemptId === null || payload?.attemptId !== activeFlushAttemptId) {
         return
       }
       if (payload && payload.ok === false) {
@@ -201,7 +221,12 @@ async function createWindow(): Promise<void> {
 
     const startFlush = (): void => {
       cleanup()
+      const attemptId = ++flushAttemptSeq
+      activeFlushAttemptId = attemptId
       timeout = setTimeout(() => {
+        if (activeFlushAttemptId !== attemptId) {
+          return
+        }
         void handleFlushFailure(
           'Saving timed out before closing. Your latest edits may not be written to disk yet.'
         )
@@ -209,7 +234,7 @@ async function createWindow(): Promise<void> {
       ipcMain.on('app:flush-complete', onFlushDone)
 
       if (!mainWindow.webContents.isDestroyed()) {
-        mainWindow.webContents.send('app:flush-before-close')
+        mainWindow.webContents.send('app:flush-before-close', { attemptId })
       } else {
         finishClose()
       }

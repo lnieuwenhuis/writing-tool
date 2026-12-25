@@ -7,6 +7,7 @@ import { DriveClient } from './drive-client'
 import { DocsClient } from './docs-client'
 import { tipTapToGoogleDocsHtml } from './docs-converter'
 import { buildConnectedOAuthClient, type GoogleEndpointsConfig } from './oauth'
+import { patchChapterNotes } from '../storage/chapter-storage'
 import { readExternalJson } from '../storage/storage-engine'
 
 const REQUIRED_EXPORT_SCOPES = [
@@ -61,29 +62,41 @@ export async function exportChapterToSourceGoogleDoc(
   const driveClient = new DriveClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
   const docsClient = new DocsClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
 
-  // Check remote revision/modifiedTime against our synced baseline so collaborator edits aren't overwritten.
+  // Require both a recorded synced baseline and non-empty remote metadata so we never
+  // blindly overwrite an unverified document or a collaborator's Google Docs edits.
   const expectedRemoteRev = extractMarkerValue(chapter.notes, GOOGLE_DOC_REV_PREFIX)
   const expectedRemoteMtime = extractMarkerValue(chapter.notes, GOOGLE_DOC_MTIME_PREFIX)
-  if (expectedRemoteRev || expectedRemoteMtime) {
-    const remoteMeta = await driveClient.getFileMetadata(pointer.docId)
-    const revChanged =
-      Boolean(expectedRemoteRev && remoteMeta.headRevisionId) &&
-      remoteMeta.headRevisionId !== expectedRemoteRev
-    const mtimeChanged =
-      !expectedRemoteRev &&
-      Boolean(expectedRemoteMtime && remoteMeta.modifiedTime) &&
-      remoteMeta.modifiedTime !== expectedRemoteMtime
-    if (revChanged || mtimeChanged) {
-      throw new Error(
-        'Remote Google Doc was modified since your last sync. Export aborted to avoid overwriting collaborator edits.'
-      )
-    }
+  if (!expectedRemoteRev && !expectedRemoteMtime) {
+    warnExportOnce(
+      `missing-baseline:${pointer.docId}`,
+      'Google export skipped because this chapter has no synced remote revision baseline. Run Sync Imported Docs first.'
+    )
+    return false
+  }
+
+  const remoteMeta = await driveClient.getFileMetadata(pointer.docId)
+  if (!remoteMeta.headRevisionId && !remoteMeta.modifiedTime) {
+    throw new Error(
+      'Remote Google Doc metadata was incomplete. Export aborted to avoid overwriting collaborator edits.'
+    )
+  }
+
+  const revChanged = Boolean(expectedRemoteRev) && remoteMeta.headRevisionId !== expectedRemoteRev
+  const mtimeChanged =
+    !expectedRemoteRev &&
+    Boolean(expectedRemoteMtime) &&
+    remoteMeta.modifiedTime !== expectedRemoteMtime
+  if (revChanged || mtimeChanged) {
+    throw new Error(
+      'Remote Google Doc was modified since your last sync. Export aborted to avoid overwriting collaborator edits.'
+    )
   }
 
   const html = wrapHtmlDocument(tipTapToGoogleDocsHtml(chapter.content))
 
+  let updatedRemoteMeta: { modifiedTime?: string; headRevisionId?: string } | undefined
   try {
-    await driveClient.updateDoc(pointer.docId, html)
+    updatedRemoteMeta = await driveClient.updateDoc(pointer.docId, html)
   } catch (error) {
     if (isFileWritePermissionError(error)) {
       warnExportOnce(
@@ -106,10 +119,21 @@ export async function exportChapterToSourceGoogleDoc(
         'Chapter text exported, but table background colors could not be patched in Google Docs. Enable the Google Docs API and reconnect in Settings > Google Docs.',
         error
       )
-      return true
+    } else {
+      throw error
     }
+  }
 
-    throw error
+  // Persist the new remote baseline after upload/styling so subsequent local saves do not reject themselves.
+  const latestRemoteMeta =
+    (await driveClient.getFileMetadata(pointer.docId).catch(() => undefined)) ?? updatedRemoteMeta
+  if (latestRemoteMeta?.headRevisionId || latestRemoteMeta?.modifiedTime) {
+    await patchChapterNotes(storagePath, {
+      seriesId: chapter.seriesId,
+      bookId: chapter.bookId,
+      chapterId: chapter.id,
+      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', latestRemoteMeta)
+    }).catch(() => undefined)
   }
 
   return true
@@ -134,6 +158,26 @@ function extractMarkerValue(notes: string | undefined, prefix: string): string |
     return undefined
   }
   return notes.slice(valueStart, end).trim() || undefined
+}
+
+function replaceRemoteBaselineMarkers(
+  notes: string,
+  meta: { headRevisionId?: string; modifiedTime?: string }
+): string {
+  const lines = notes
+    .split('\n')
+    .filter(
+      (line) =>
+        !line.trim().startsWith(GOOGLE_DOC_REV_PREFIX) &&
+        !line.trim().startsWith(GOOGLE_DOC_MTIME_PREFIX)
+    )
+  if (meta.headRevisionId) {
+    lines.push(`${GOOGLE_DOC_REV_PREFIX}${meta.headRevisionId}]`)
+  }
+  if (meta.modifiedTime) {
+    lines.push(`${GOOGLE_DOC_MTIME_PREFIX}${meta.modifiedTime}]`)
+  }
+  return lines.join('\n')
 }
 
 async function readGoogleDocPointer(

@@ -8,7 +8,7 @@ const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
 const quarantinedFileFingerprints = new Map<string, string>()
 
 const LOCK_ACQUIRE_TIMEOUT_MS = 10_000
-const STALE_LOCK_MAX_AGE_MS = 30_000
+const CORRUPT_LOCK_FALLBACK_AGE_MS = 5 * 60_000
 const UNSUPPORTED_DIR_SYNC_CODES = new Set([
   'EINVAL',
   'EBADF',
@@ -36,22 +36,35 @@ function isProcessAlive(pid: number): boolean {
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   try {
     const raw = await fs.readFile(lockPath, 'utf-8')
-    const parsed = JSON.parse(raw) as { pid?: number; createdAt?: number }
-    const ageMs = typeof parsed.createdAt === 'number' ? Date.now() - parsed.createdAt : Infinity
+    const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
     const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
-    if (ownerDead || ageMs > STALE_LOCK_MAX_AGE_MS) {
-      await fs.unlink(lockPath).catch(() => undefined)
+    // Never break a lock owned by a live process, regardless of age.
+    if (!ownerDead) {
+      return false
+    }
+
+    // Atomically move the stale lock aside before unlinking so concurrent breakers can never unlink a fresh lock.
+    const staleTemp = `${lockPath}.stale.${randomUUID()}`
+    try {
+      await fs.rename(lockPath, staleTemp)
+      await fs.unlink(staleTemp).catch(() => undefined)
       return true
+    } catch (renameErr) {
+      const code = (renameErr as NodeJS.ErrnoException | null)?.code
+      return code === 'ENOENT'
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
     if (code === 'ENOENT') {
       return true
     }
+    // Only break an unreadable/truncated lockfile if it is genuinely old (not mid-write by another process).
     try {
       const stat = await fs.stat(lockPath)
-      if (Date.now() - stat.mtimeMs > STALE_LOCK_MAX_AGE_MS) {
-        await fs.unlink(lockPath).catch(() => undefined)
+      if (Date.now() - stat.mtimeMs > CORRUPT_LOCK_FALLBACK_AGE_MS) {
+        const staleTemp = `${lockPath}.stale.${randomUUID()}`
+        await fs.rename(lockPath, staleTemp).catch(() => undefined)
+        await fs.unlink(staleTemp).catch(() => undefined)
         return true
       }
     } catch {
@@ -59,6 +72,19 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
     }
   }
   return false
+}
+
+async function releaseOwnedLock(lockPath: string, expectedToken: string): Promise<void> {
+  try {
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { token?: string }
+    if (parsed.token !== expectedToken) {
+      return
+    }
+    await fs.unlink(lockPath).catch(() => undefined)
+  } catch {
+    // Lock already gone or unreadable; do not blindly unlink another writer's lock.
+  }
 }
 
 async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Promise<void>> {
@@ -83,7 +109,7 @@ async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Pro
       }
 
       return async () => {
-        await fs.unlink(lockPath).catch(() => undefined)
+        await releaseOwnedLock(lockPath, token)
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code

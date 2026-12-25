@@ -226,7 +226,15 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
       )
     }
 
-    // Now create a pre-restore checkpoint with the current (earlier) system clock
+    // Auto snapshot when the latest snapshot on disk is future-dated (negative elapsedMs) must NOT be suppressed
+    const autoAfterRollback = await createChapterSnapshot(
+      storagePath,
+      { ...ch, content: makeDoc('Typed after clock rollback') },
+      'auto'
+    )
+    expect(autoAfterRollback).toBeTruthy()
+
+    // Now create two sequential pre-restore checkpoints with the current (earlier) system clock
     const created = await createChapterSnapshot(
       storagePath,
       { ...ch, content: makeDoc('Critical pre-restore state') },
@@ -235,17 +243,20 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
     )
     expect(created).toBeTruthy()
 
-    // The newly created checkpoint MUST still exist on disk and be readable!
-    const fetched = await getChapterSnapshot(storagePath, summary.id, created!.id)
-    expect(extractText(fetched.chapter.content)).toBe('Critical pre-restore state')
-
-    // Auto snapshot after future-dated snapshot (negative elapsedMs) must NOT be suppressed
-    const autoAfterRollback = await createChapterSnapshot(
+    // Dual backup under 100 future-dated legacy snapshots: second backup must NEVER evict the first!
+    const dualSecond = await createChapterSnapshot(
       storagePath,
-      { ...ch, content: makeDoc('Typed after clock rollback') },
-      'auto'
+      { ...ch, content: makeDoc('Second dual backup') },
+      'pre-restore',
+      { label: 'Pre-restore 2', protectedSnapshotIds: [created!.id] }
     )
-    expect(autoAfterRollback).toBeTruthy()
+    expect(dualSecond).toBeTruthy()
+    expect(extractText((await getChapterSnapshot(storagePath, summary.id, created!.id)).chapter.content)).toBe(
+      'Critical pre-restore state'
+    )
+    expect(extractText((await getChapterSnapshot(storagePath, summary.id, dualSecond!.id)).chapter.content)).toBe(
+      'Second dual backup'
+    )
   })
 
   it('M8 & M9: reorder preserves concurrent chapters, bible rejects stale overwrites, and folder seeding keeps manual order', async () => {
@@ -311,9 +322,9 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
   })
 
   it('C2, M4 & m3: blocks exporting unimported/conflicting Google Docs, preserves local arcChapters on Bible sync, and keeps literal angle brackets in HTML import', async () => {
-    // m3: literal &lt;magic&gt; + non-BMP emoji
-    expect(htmlToStructuredText('<p>Before &lt;magic&gt; after &#128512;</p>')).toBe(
-      'Before <magic> after 😀'
+    // m3: literal &lt;magic&gt;, non-BMP emoji, and non-recursive &amp;lt;tag&amp;gt; decoding
+    expect(htmlToStructuredText('<p>Before &lt;magic&gt; &amp;lt;literal&amp;gt; after &#128512;</p>')).toBe(
+      'Before <magic> &lt;literal&gt; after 😀'
     )
 
     // Start local fake Google server on ephemeral loopback port
