@@ -118,10 +118,11 @@ export async function deleteBibleEntry(input: {
   seriesId: string
   bookId?: string
   entryId: string
-}): Promise<void> {
+  ifMatches?: (existing: BibleEntry) => boolean
+}): Promise<boolean> {
   const entryId = input.entryId?.trim() ?? ''
   if (!entryId) {
-    return
+    return false
   }
 
   const lockKey =
@@ -129,7 +130,7 @@ export async function deleteBibleEntry(input: {
       ? getSeriesBibleDir(input.storagePath, input.seriesId)
       : getBookBibleDir(input.storagePath, input.seriesId, input.bookId!)
 
-  await withFileLock(lockKey, async () => {
+  return withFileLock(lockKey, async () => {
     const existingPath = await findBibleEntryPath(
       input.storagePath,
       input.scope,
@@ -137,9 +138,28 @@ export async function deleteBibleEntry(input: {
       input.bookId,
       entryId
     )
-    if (existingPath) {
-      await removeFile(existingPath)
+    if (!existingPath) {
+      return false
     }
+
+    if (input.ifMatches) {
+      let existingOnDisk: BibleEntry | undefined
+      try {
+        existingOnDisk = await readJson<BibleEntry>(existingPath)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code === 'ENOENT') {
+          return false
+        }
+        throw error
+      }
+      if (!existingOnDisk || !input.ifMatches(existingOnDisk)) {
+        return false
+      }
+    }
+
+    await removeFile(existingPath)
+    return true
   })
 }
 

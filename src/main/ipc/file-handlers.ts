@@ -248,11 +248,19 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       )
     }
 
+    let effectiveSummary = saveResult.summary
     if (!input.skipRemoteExport) {
       try {
         const settings = await loadSettings(storagePath)
         if (settings) {
-          await exportChapterToSourceGoogleDoc(storagePath, savedChapter, settings)
+          const exportOutcome = await exportChapterToSourceGoogleDoc(
+            storagePath,
+            savedChapter,
+            settings
+          )
+          if (exportOutcome.updatedSummary) {
+            effectiveSummary = exportOutcome.updatedSummary
+          }
         }
       } catch (error) {
         console.error('Failed to export chapter to Google Doc', error)
@@ -264,7 +272,9 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       }
     }
 
-    return warnings.length > 0 ? { ...saveResult, warning: warnings.join(' | ') } : saveResult
+    return warnings.length > 0
+      ? { ...saveResult, summary: effectiveSummary, warning: warnings.join(' | ') }
+      : { ...saveResult, summary: effectiveSummary }
   })
 
   ipcMain.handle('chapters:update', async (_event, rawChapter: unknown) => {
@@ -287,16 +297,24 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       wordsAdded: delta
     })
 
+    let effectiveSummary = saveResult.summary
     const settings = await loadSettings(storagePath)
     if (settings) {
       try {
-        await exportChapterToSourceGoogleDoc(storagePath, savedChapter, settings)
+        const exportOutcome = await exportChapterToSourceGoogleDoc(
+          storagePath,
+          savedChapter,
+          settings
+        )
+        if (exportOutcome.updatedSummary) {
+          effectiveSummary = exportOutcome.updatedSummary
+        }
       } catch (error) {
         console.error('Failed to export chapter to Google Doc', error)
       }
     }
 
-    return saveResult.summary
+    return effectiveSummary
   })
 
   ipcMain.handle('chapters:history:list', async (_event, rawInput: unknown) => {
@@ -389,7 +407,7 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
           ? undefined
           : assertSafeIdArg(obj.bookId, 'bookId')
     const entryId = assertSafeIdArg(obj.entryId, 'entryId')
-    return deleteBibleEntry({ storagePath, scope, seriesId, bookId, entryId })
+    await deleteBibleEntry({ storagePath, scope, seriesId, bookId, entryId })
   })
 
   ipcMain.handle('sessions:recent', async (_event, rawLimit?: unknown) => {

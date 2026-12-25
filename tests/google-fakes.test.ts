@@ -493,23 +493,22 @@ describe('Google OAuth, Drive & Docs integration against local loopback fakes', 
     const exported = await exportChapterToSourceGoogleDoc(storagePath, chapterWithTable, settings, {
       endpoints
     })
-    expect(exported).toBe(true)
+    expect(exported.exported).toBe(true)
+    expect(exported.updatedSummary?.notes).toContain('[google-doc-rev:rev-2]')
     expect(fakeState.updatedDocs).toHaveLength(1)
     expect(fakeState.updatedDocs[0].docId).toBe('doc-ch-1')
     expect(fakeState.updatedDocs[0].body).toContain('[Level Up!]')
     expect(fakeState.docsBatchUpdates).toHaveLength(1)
     expect(fakeState.docsBatchUpdates[0].docId).toBe('doc-ch-1')
 
-    // Re-read chapter after export and confirm a second consecutive export succeeds (baseline updated!)
-    const afterFirstExport = await getChapter(storagePath, series.id, book.id, ch1Summary.id)
-    expect(afterFirstExport.notes).toContain('[google-doc-rev:rev-2]')
+    // Consecutive export using the returned summary metadata succeeds without false conflict
     const exportedSecondTime = await exportChapterToSourceGoogleDoc(
       storagePath,
-      { ...afterFirstExport, content: chapterWithTable.content },
+      { ...chapterWithTable, ...exported.updatedSummary },
       settings,
       { endpoints }
     )
-    expect(exportedSecondTime).toBe(true)
+    expect(exportedSecondTime.exported).toBe(true)
     expect(fakeState.updatedDocs).toHaveLength(2)
   })
 })

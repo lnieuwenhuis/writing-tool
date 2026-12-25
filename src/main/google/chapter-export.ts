@@ -1,4 +1,4 @@
-import type { AppSettings, Chapter } from '@shared/types'
+import type { AppSettings, Chapter, ChapterSummary } from '@shared/types'
 import { extractText } from '@shared/utils'
 import type { JSONContent } from '@tiptap/core'
 import type { docs_v1 } from 'googleapis'
@@ -21,28 +21,33 @@ export const GOOGLE_DOC_MTIME_PREFIX = '[google-doc-mtime:'
 
 const reportedExportWarnings = new Set<string>()
 
+export interface GoogleExportOutcome {
+  exported: boolean
+  updatedSummary?: ChapterSummary
+}
+
 export async function exportChapterToSourceGoogleDoc(
   storagePath: string,
   chapter: Chapter,
   settings: AppSettings,
   options: { endpoints?: GoogleEndpointsConfig } = {}
-): Promise<boolean> {
+): Promise<GoogleExportOutcome> {
   const googleAuth = settings.googleAuth
   if (!googleAuth?.connected || !googleAuth.clientId) {
-    return false
+    return { exported: false }
   }
 
   const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
   if (!sourcePath || !isGdocPathWithinLibrary(storagePath, sourcePath)) {
-    return false
+    return { exported: false }
   }
 
   // Never overwrite an original Google Doc from an unimported placeholder or an empty draft.
   if (chapter.notes?.includes(GOOGLE_IMPORT_PENDING_MARKER)) {
-    return false
+    return { exported: false }
   }
   if (!extractText(chapter.content).trim()) {
-    return false
+    return { exported: false }
   }
 
   if (!hasRequiredExportScopes(googleAuth.grantedScopes)) {
@@ -50,12 +55,12 @@ export async function exportChapterToSourceGoogleDoc(
       'missing-export-scopes',
       'Google export skipped. Disconnect and reconnect in Settings > Google Docs to grant full Drive + Docs access for existing source documents.'
     )
-    return false
+    return { exported: false }
   }
 
   const pointer = await readGoogleDocPointer(storagePath, sourcePath)
   if (!pointer.docId) {
-    return false
+    return { exported: false }
   }
 
   const oauthClient = await buildConnectedOAuthClient(storagePath, googleAuth, options)
@@ -71,7 +76,7 @@ export async function exportChapterToSourceGoogleDoc(
       `missing-baseline:${pointer.docId}`,
       'Google export skipped because this chapter has no synced remote revision baseline. Run Sync Imported Docs first.'
     )
-    return false
+    return { exported: false }
   }
 
   const remoteMeta = await driveClient.getFileMetadata(pointer.docId)
@@ -104,7 +109,7 @@ export async function exportChapterToSourceGoogleDoc(
         'Google export skipped because this token cannot overwrite the source document. Disconnect and reconnect in Settings > Google Docs, then approve full Drive access.',
         error
       )
-      return false
+      return { exported: false }
     }
 
     throw error
@@ -124,19 +129,19 @@ export async function exportChapterToSourceGoogleDoc(
     }
   }
 
-  // Persist the new remote baseline after upload/styling so subsequent local saves do not reject themselves.
-  const latestRemoteMeta =
-    (await driveClient.getFileMetadata(pointer.docId).catch(() => undefined)) ?? updatedRemoteMeta
-  if (latestRemoteMeta?.headRevisionId || latestRemoteMeta?.modifiedTime) {
-    await patchChapterNotes(storagePath, {
+  // Persist ONLY the revision metadata returned directly by our own upload response — never perform a
+  // post-upload metadata fetch that could silently absorb a concurrent collaborator's later revision.
+  let updatedSummary: ChapterSummary | undefined
+  if (updatedRemoteMeta?.headRevisionId || updatedRemoteMeta?.modifiedTime) {
+    updatedSummary = await patchChapterNotes(storagePath, {
       seriesId: chapter.seriesId,
       bookId: chapter.bookId,
       chapterId: chapter.id,
-      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', latestRemoteMeta)
+      transformNotes: (notes) => replaceRemoteBaselineMarkers(notes ?? '', updatedRemoteMeta!)
     }).catch(() => undefined)
   }
 
-  return true
+  return { exported: true, updatedSummary }
 }
 
 function extractSourcePathFromChapterNotes(notes: string | undefined): string | undefined {

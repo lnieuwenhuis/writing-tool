@@ -34,25 +34,47 @@ function isProcessAlive(pid: number): boolean {
 }
 
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
+  // Serialize stale-lock recovery with a short-lived exclusive recovery lock so two processes
+  // reading the same dead owner can never race and remove a freshly acquired live lock.
+  const recoverPath = `${lockPath}.recover`
+  try {
+    const recoverHandle = await fs.open(recoverPath, 'wx', 0o600)
+    try {
+      await recoverHandle.writeFile(
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        'utf-8'
+      )
+    } finally {
+      await recoverHandle.close().catch(() => undefined)
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'EEXIST') {
+      // Clean up an abandoned recovery lock only if its own PID is dead.
+      try {
+        const rawRec = await fs.readFile(recoverPath, 'utf-8')
+        const parsedRec = JSON.parse(rawRec) as { pid?: number }
+        if (typeof parsedRec.pid === 'number' && !isProcessAlive(parsedRec.pid)) {
+          await fs.unlink(recoverPath).catch(() => undefined)
+        }
+      } catch {
+        // Ignore transient read error.
+      }
+      return false
+    }
+    return false
+  }
+
   try {
     const raw = await fs.readFile(lockPath, 'utf-8')
     const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
     const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
-    // Never break a lock owned by a live process, regardless of age.
+    // Re-verified under the recovery lock: never break a lock owned by a live process.
     if (!ownerDead) {
       return false
     }
-
-    // Atomically move the stale lock aside before unlinking so concurrent breakers can never unlink a fresh lock.
-    const staleTemp = `${lockPath}.stale.${randomUUID()}`
-    try {
-      await fs.rename(lockPath, staleTemp)
-      await fs.unlink(staleTemp).catch(() => undefined)
-      return true
-    } catch (renameErr) {
-      const code = (renameErr as NodeJS.ErrnoException | null)?.code
-      return code === 'ENOENT'
-    }
+    await fs.unlink(lockPath).catch(() => undefined)
+    return true
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
     if (code === 'ENOENT') {
@@ -62,16 +84,16 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
     try {
       const stat = await fs.stat(lockPath)
       if (Date.now() - stat.mtimeMs > CORRUPT_LOCK_FALLBACK_AGE_MS) {
-        const staleTemp = `${lockPath}.stale.${randomUUID()}`
-        await fs.rename(lockPath, staleTemp).catch(() => undefined)
-        await fs.unlink(staleTemp).catch(() => undefined)
+        await fs.unlink(lockPath).catch(() => undefined)
         return true
       }
     } catch {
       return true
     }
+    return false
+  } finally {
+    await fs.unlink(recoverPath).catch(() => undefined)
   }
-  return false
 }
 
 async function releaseOwnedLock(lockPath: string, expectedToken: string): Promise<void> {

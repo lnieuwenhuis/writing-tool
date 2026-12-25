@@ -406,7 +406,7 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
         settings,
         { endpoints }
       )
-      expect(exportedPending).toBe(false)
+      expect(exportedPending.exported).toBe(false)
       expect(updatedDocCalls).toHaveLength(0)
 
       // C2 part 2: collaborator modified remote doc (headRevisionId changed) -> MUST abort!

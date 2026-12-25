@@ -315,14 +315,25 @@ async function syncBibleScope(input: {
           continue
         }
 
-        await deleteBibleEntry({
+        // Revalidate under the Bible directory lock before deleting so any concurrent edit or newly added
+        // local arc plan is never destroyed between listing and deletion.
+        const deleted = await deleteBibleEntry({
           storagePath: input.storagePath,
           scope: input.scope,
           seriesId: input.seriesId,
           bookId: input.bookId,
-          entryId: staleEntry.id
+          entryId: staleEntry.id,
+          ifMatches: (currentOnDisk) =>
+            currentOnDisk.updatedAt === staleEntry.updatedAt &&
+            !(currentOnDisk.arcChapters && currentOnDisk.arcChapters.length > 0)
         })
-        removed += 1
+        if (deleted) {
+          removed += 1
+        } else {
+          warnings.push(
+            `Skipped removing Story Bible entry "${staleEntry.name}" because it changed locally during sync.`
+          )
+        }
       }
     } catch (error) {
       warnings.push(
