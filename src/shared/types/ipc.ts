@@ -15,7 +15,7 @@ import type {
   BookSearchRequest,
   BookSearchResponse
 } from './search'
-import type { Book, Chapter, ChapterSummary, Series } from './series'
+import type { Book, Chapter, ChapterStatus, ChapterSummary, Series } from './series'
 import type {
   AppSettings,
   DriveDetectionResult,
@@ -104,6 +104,12 @@ export interface RendererApi {
     create(input: { seriesId: string; bookId: string; title: string }): Promise<ChapterSummary>
     get(input: { seriesId: string; bookId: string; chapterId: string }): Promise<Chapter>
     update(chapter: Chapter): Promise<ChapterSummary>
+    setStatus(input: {
+      seriesId: string
+      bookId: string
+      chapterId: string
+      status: ChapterStatus
+    }): Promise<ChapterSummary>
     save(input: ChapterSaveInput): Promise<ChapterSaveResult>
     delete(input: {
       seriesId: string

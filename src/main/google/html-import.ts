@@ -1,46 +1,44 @@
 export function htmlToStructuredText(html: string): string {
-  const normalized = html.replace(/\r\n/g, '\n').replace(/\n/g, ' ')
+  // Remove style/script blocks first, convert structural tags while preserving raw entity escapes,
+  // strip remaining HTML tags once, and decode HTML entities last so literal "&lt;tag&gt;" survives.
+  const cleaned = html
+    .replace(/<\s*style[^>]*>[\s\S]*?<\s*\/\s*style\s*>/gi, '')
+    .replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n/g, ' ')
 
-  const withBlocks = normalized
+  const withBlocks = cleaned
     .replace(/<\s*br\s*\/?>/gi, '\n')
     .replace(/<\s*\/\s*td\s*>\s*<\s*td[^>]*>/gi, ': ')
     .replace(/<\s*\/\s*th\s*>\s*<\s*th[^>]*>/gi, ': ')
     .replace(/<\s*h([1-6])[^>]*>([\s\S]*?)<\s*\/\s*h\1\s*>/gi, (_match, level, content) => {
-      return `\n${'#'.repeat(Number(level))} ${extractInlineText(content)}\n`
+      return `\n${'#'.repeat(Number(level))} ${stripHtmlTags(content).trim()}\n`
     })
     .replace(/<\s*blockquote[^>]*>([\s\S]*?)<\s*\/\s*blockquote\s*>/gi, (_match, content) => {
-      return `\n> ${extractInlineText(content).replace(/\n+/g, '\n> ')}\n`
+      return `\n> ${stripHtmlTags(content).trim().replace(/\n+/g, '\n> ')}\n`
     })
     .replace(/<\s*li[^>]*>([\s\S]*?)<\s*\/\s*li\s*>/gi, (_match, content) => {
-      return `\n- ${extractInlineText(content)}`
+      return `\n- ${stripHtmlTags(content).trim()}`
     })
     .replace(/<\s*tr[^>]*>([\s\S]*?)<\s*\/\s*tr\s*>/gi, (_match, content) => {
-      return `\n${extractInlineText(content)}\n`
+      return `\n${stripHtmlTags(content).trim()}\n`
     })
-    .replace(/<\s*(p|div|section|article|ul|ol|table|thead|tbody|tfoot)[^>]*>([\s\S]*?)<\s*\/\s*\1\s*>/gi, (_match, _tag, content) => {
-      return `\n${extractInlineText(content)}\n`
-    })
+    .replace(
+      /<\s*(p|div|section|article|ul|ol|table|thead|tbody|tfoot)[^>]*>([\s\S]*?)<\s*\/\s*\1\s*>/gi,
+      (_match, _tag, content) => {
+        return `\n${stripHtmlTags(content).trim()}\n`
+      }
+    )
 
-  return decodeHtmlEntities(stripTags(withBlocks))
+  return decodeHtmlEntities(stripHtmlTags(withBlocks))
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
 
-function extractInlineText(html: string): string {
-  return decodeHtmlEntities(stripTags(html))
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-function stripTags(html: string): string {
-  return html
-    .replace(/<\s*style[^>]*>[\s\S]*?<\s*\/\s*style\s*>/gi, '')
-    .replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
-    .replace(/<[^>]+>/g, '')
+function stripHtmlTags(html: string): string {
+  return html.replace(/<[^>]+>/g, '')
 }
 
 function safeFromCodePoint(codePoint: number): string {

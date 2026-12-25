@@ -6,6 +6,7 @@ import type {
   ChapterRestoreResult,
   ChapterSaveInput,
   ChapterSaveResult,
+  ChapterStatus,
   ChapterSummary
 } from '@shared/types'
 import { calculateWordCount, normalizeSceneBeat } from '@shared/utils'
@@ -37,14 +38,18 @@ export async function listChapterSummaries(
 export async function listChapters(
   storagePath: string,
   seriesId: string,
-  bookId: string
+  bookId: string,
+  options: { strict?: boolean } = {}
 ): Promise<Chapter[]> {
   const chapterFiles = await listJsonFiles(getChaptersDir(storagePath, seriesId, bookId))
   let chapterOrder: string[] = []
   try {
     const book = await getBook(storagePath, seriesId, bookId)
     chapterOrder = book.chapterOrder ?? []
-  } catch {
+  } catch (error) {
+    if (options.strict) {
+      throw error
+    }
     chapterOrder = []
   }
 
@@ -54,7 +59,10 @@ export async function listChapters(
     chapterFiles.map(async (chapterFile) => {
       try {
         return normalizeChapter(await readJson<Chapter>(chapterFile))
-      } catch {
+      } catch (error) {
+        if (options.strict) {
+          throw error
+        }
         return undefined
       }
     })
@@ -142,6 +150,35 @@ export async function updateChapter(storagePath: string, chapter: Chapter): Prom
   return result.saveResult.summary
 }
 
+export async function patchChapterStatus(
+  storagePath: string,
+  input: {
+    seriesId: string
+    bookId: string
+    chapterId: string
+    status: ChapterStatus
+  }
+): Promise<ChapterSummary> {
+  const chapterPath = getChapterFilePath(
+    storagePath,
+    input.seriesId,
+    input.bookId,
+    input.chapterId
+  )
+
+  return withFileLock(chapterPath, async () => {
+    const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+    const nextChapter = normalizeChapter({
+      ...existing,
+      status: input.status,
+      revision: (existing.revision ?? 0) + 1,
+      updatedAt: new Date().toISOString()
+    })
+    await writeJsonAtomic(chapterPath, nextChapter)
+    return toChapterSummary(nextChapter)
+  })
+}
+
 export async function saveChapterWithConflictCheck(
   storagePath: string,
   input: ChapterSaveInput
@@ -150,19 +187,27 @@ export async function saveChapterWithConflictCheck(
   savedChapter?: Chapter
   previousWordCount: number
 }> {
-  const { chapter, expectedRevision, expectedUpdatedAt, force = false } = input
+  const {
+    chapter,
+    expectedRevision,
+    expectedUpdatedAt,
+    expectedContentHash,
+    force = false
+  } = input
   const chapterPath = getChapterFilePath(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
 
   return withFileLock(chapterPath, async () => {
     let existing: Chapter | undefined
-    if (await fileExists(chapterPath)) {
-      try {
-        existing = normalizeChapter(await readJson<Chapter>(chapterPath))
-      } catch (error) {
-        if (!force) {
-          throw error
-        }
+    try {
+      existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT') {
         existing = undefined
+      } else if (force && error instanceof SyntaxError) {
+        existing = undefined
+      } else {
+        throw error
       }
     }
     const previousWordCount = existing?.wordCount ?? 0
@@ -173,20 +218,25 @@ export async function saveChapterWithConflictCheck(
     if (
       !force &&
       !existing &&
-      (expectedRevision !== undefined || expectedUpdatedAt !== undefined)
+      (expectedRevision !== undefined ||
+        expectedUpdatedAt !== undefined ||
+        expectedContentHash !== undefined)
     ) {
       throw new Error('This chapter was deleted from disk.')
     }
 
     if (!force && existing) {
-      // Always recompute hash from existing content so external edits without updating contentHash are caught.
+      // Recompute disk hash directly from existing content so external edits that leave
+      // revision/updatedAt unchanged are still detected and never silently overwritten.
       const existingHash = computeChapterContentHash(existing)
       const revisionMismatch =
         expectedRevision !== undefined && (existing.revision ?? 0) !== expectedRevision
       const updatedAtMismatch =
         expectedUpdatedAt !== undefined && existing.updatedAt !== expectedUpdatedAt
+      const contentHashMismatch =
+        expectedContentHash !== undefined && existingHash !== expectedContentHash
 
-      if ((revisionMismatch || updatedAtMismatch) && existingHash !== incomingHash) {
+      if ((revisionMismatch || updatedAtMismatch || contentHashMismatch) && existingHash !== incomingHash) {
         const localSnapshot = await createChapterSnapshot(
           storagePath,
           incomingNormalized,
@@ -227,15 +277,23 @@ export async function saveChapterWithConflictCheck(
 
     await writeJsonAtomic(chapterPath, nextChapter)
 
-    // Snapshot automatically according to time/word-delta thresholds (deduplicated by hash).
-    await createChapterSnapshot(storagePath, nextChapter, 'auto').catch(() => undefined)
+    // Snapshot automatically according to time/word-delta thresholds, surfacing any durability error as a warning.
+    let historyWarning: string | undefined
+    try {
+      await createChapterSnapshot(storagePath, nextChapter, 'auto')
+    } catch (historyError) {
+      historyWarning = `Chapter saved, but automatic history snapshot failed: ${
+        historyError instanceof Error ? historyError.message : String(historyError)
+      }`
+    }
 
     return {
       previousWordCount,
       savedChapter: nextChapter,
       saveResult: {
         ok: true,
-        summary: toChapterSummary(nextChapter)
+        summary: toChapterSummary(nextChapter),
+        warning: historyWarning
       }
     }
   })
@@ -261,24 +319,50 @@ export async function restoreChapterFromSnapshot(
   return withFileLock(chapterPath, async () => {
     const snapshot = await getChapterSnapshot(storagePath, input.chapterId, input.snapshotId)
     let currentOnDisk: Chapter | undefined
-    if (await fileExists(chapterPath)) {
-      try {
-        currentOnDisk = normalizeChapter(await readJson<Chapter>(chapterPath))
-      } catch {
-        currentOnDisk = undefined
+    try {
+      currentOnDisk = normalizeChapter(await readJson<Chapter>(chapterPath))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+        throw error
+      }
+      currentOnDisk = undefined
+    }
+
+    const unsavedNormalized = input.unsavedCurrentChapter
+      ? normalizeChapter(input.unsavedCurrentChapter)
+      : undefined
+    const diskHash = currentOnDisk ? computeChapterContentHash(currentOnDisk) : undefined
+    const unsavedHash = unsavedNormalized
+      ? computeChapterContentHash(unsavedNormalized)
+      : undefined
+
+    let preRestoreSnapshotId: string | undefined
+    let diskPreRestoreSnapshotId: string | undefined
+
+    // Snapshot BOTH distinct versions when an unsaved draft and a newer disk version both exist.
+    if (currentOnDisk && (!unsavedNormalized || diskHash !== unsavedHash)) {
+      const diskBackup = await createChapterSnapshot(storagePath, currentOnDisk, 'pre-restore', {
+        label: unsavedNormalized
+          ? `On-disk version before restoring ${snapshot.label || snapshot.createdAt}`
+          : `Before restoring ${snapshot.label || snapshot.createdAt}`
+      })
+      diskPreRestoreSnapshotId = diskBackup?.id
+      if (!unsavedNormalized) {
+        preRestoreSnapshotId = diskBackup?.id
       }
     }
 
-    const chapterToBackUp = input.unsavedCurrentChapter
-      ? normalizeChapter(input.unsavedCurrentChapter)
-      : currentOnDisk
-
-    let preRestoreSnapshotId: string | undefined
-    if (chapterToBackUp) {
-      const preRestore = await createChapterSnapshot(storagePath, chapterToBackUp, 'pre-restore', {
-        label: `Before restoring ${snapshot.label || snapshot.createdAt}`
-      })
-      preRestoreSnapshotId = preRestore?.id
+    if (unsavedNormalized) {
+      const draftBackup = await createChapterSnapshot(
+        storagePath,
+        unsavedNormalized,
+        'pre-restore',
+        {
+          label: `Unsaved draft before restoring ${snapshot.label || snapshot.createdAt}`
+        }
+      )
+      preRestoreSnapshotId = draftBackup?.id
     }
 
     const restoredChapter = normalizeChapter({
@@ -298,7 +382,8 @@ export async function restoreChapterFromSnapshot(
     return {
       chapter: restoredChapter,
       summary: toChapterSummary(restoredChapter),
-      preRestoreSnapshotId
+      preRestoreSnapshotId,
+      diskPreRestoreSnapshotId
     }
   })
 }
@@ -322,24 +407,52 @@ export async function deleteChapter(
 
   await withFileLock(bookFilePath, async () => {
     await withFileLock(chapterPath, async () => {
-      if (input.unsavedCurrentChapter) {
-        const unsaved = normalizeChapter(input.unsavedCurrentChapter)
-        await createChapterSnapshot(storagePath, unsaved, 'manual', {
-          label: `Backup before deleting "${unsaved.title}"`
+      const unsavedNormalized = input.unsavedCurrentChapter
+        ? normalizeChapter(input.unsavedCurrentChapter)
+        : undefined
+      let existingOnDisk: Chapter | undefined
+
+      try {
+        existingOnDisk = normalizeChapter(await readJson<Chapter>(chapterPath))
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code === 'ENOENT') {
+          existingOnDisk = undefined
+        } else if (error instanceof SyntaxError) {
+          // Corrupt file was already quarantined to .corrupt.*.bak by readJson.
+          existingOnDisk = undefined
+        } else {
+          // Abort deletion on transient I/O or permission errors rather than deleting without a backup.
+          throw error
+        }
+      }
+
+      const unsavedHash = unsavedNormalized
+        ? computeChapterContentHash(unsavedNormalized)
+        : undefined
+      const diskHash = existingOnDisk ? computeChapterContentHash(existingOnDisk) : undefined
+
+      // Fail closed: if creating the promised backup snapshot fails (e.g. ENOSPC), abort deletion!
+      // Snapshot the disk version first and the unsaved draft second so the newest draft appears at snaps[0].
+      if (existingOnDisk && (!unsavedNormalized || diskHash !== unsavedHash)) {
+        const snap = await createChapterSnapshot(storagePath, existingOnDisk, 'manual', {
+          label: `Backup before deleting "${existingOnDisk.title}"`
         })
+        if (!snap) {
+          throw new Error('Aborted chapter deletion: failed to create disk backup snapshot')
+        }
+      }
+
+      if (unsavedNormalized) {
+        const snap = await createChapterSnapshot(storagePath, unsavedNormalized, 'manual', {
+          label: `Backup before deleting "${unsavedNormalized.title}"`
+        })
+        if (!snap) {
+          throw new Error('Aborted chapter deletion: failed to create backup snapshot')
+        }
       }
 
       if (await fileExists(chapterPath)) {
-        if (!input.unsavedCurrentChapter) {
-          try {
-            const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
-            await createChapterSnapshot(storagePath, existing, 'manual', {
-              label: `Backup before deleting "${existing.title}"`
-            })
-          } catch {
-            // Proceed with deletion even if corrupt.
-          }
-        }
         await removeFile(chapterPath)
       }
     })
@@ -351,8 +464,11 @@ export async function deleteChapter(
         ...book,
         chapterOrder: nextOrder
       })
-    } catch {
-      // Book may already be removed.
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT') {
+        throw error
+      }
     }
   })
 }
@@ -365,9 +481,13 @@ export async function reorderChapters(
 
   await withFileLock(bookFilePath, async () => {
     const book = await getBook(storagePath, input.seriesId, input.bookId)
+    // Preserve any chapter IDs concurrently added on disk that aren't in the caller's stale list.
+    const requestedSet = new Set(input.chapterOrder)
+    const missingFromRequest = book.chapterOrder.filter((id) => !requestedSet.has(id))
+    const mergedOrder = [...input.chapterOrder, ...missingFromRequest]
     await writeBookUnlocked(storagePath, {
       ...book,
-      chapterOrder: input.chapterOrder
+      chapterOrder: mergedOrder
     })
   })
 
@@ -386,9 +506,10 @@ export function normalizeChapter(chapter: Chapter): Chapter {
     wordCount
   }
 
+  // Always recompute contentHash from actual content on load so external edits without hash updates are caught.
   return {
     ...normalized,
-    contentHash: chapter.contentHash ?? computeChapterContentHash(normalized)
+    contentHash: computeChapterContentHash(normalized)
   }
 }
 

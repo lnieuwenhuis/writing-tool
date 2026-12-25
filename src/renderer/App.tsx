@@ -37,12 +37,12 @@ function App(): JSX.Element {
     const unsubscribe = window.lifecycleEvents?.onFlushBeforeClose(async () => {
       const state = useAppStore.getState()
       if (!state.isChapterDirty || !state.currentChapter) {
-        return
+        return { ok: true }
       }
 
       if (state.chapterConflict) {
-        await window.api.chapters.history
-          .createSnapshot({
+        try {
+          await window.api.chapters.history.createSnapshot({
             seriesId: state.currentChapter.seriesId,
             bookId: state.currentChapter.bookId,
             chapterId: state.currentChapter.id,
@@ -50,11 +50,34 @@ function App(): JSX.Element {
             reason: 'conflict-local',
             label: 'Unsaved post-conflict draft (on close)'
           })
-          .catch(() => undefined)
-        return
+          return { ok: true }
+        } catch (error) {
+          return {
+            ok: false,
+            reason:
+              error instanceof Error
+                ? `Failed to save conflict backup: ${error.message}`
+                : 'Failed to save conflict backup before closing.',
+            fallbackChapterJson: JSON.stringify(state.currentChapter, null, 2)
+          }
+        }
       }
 
-      await state.saveCurrentChapter()
+      const saved = await state.saveCurrentChapter({ skipRemoteExport: true })
+      if (!saved) {
+        const latest = useAppStore.getState()
+        return {
+          ok: false,
+          reason:
+            latest.saveError ||
+            'Failed to save chapter to disk. Check folder permissions or free disk space.',
+          fallbackChapterJson: latest.currentChapter
+            ? JSON.stringify(latest.currentChapter, null, 2)
+            : undefined
+        }
+      }
+
+      return { ok: true }
     })
     return () => {
       unsubscribe?.()

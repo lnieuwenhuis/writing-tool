@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { basename, join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type {
   Chapter,
@@ -11,6 +12,7 @@ import { getChapterHistoryDir, getChapterSnapshotPath } from './path-utils'
 import {
   ensureDir,
   listJsonFiles,
+  readExternalJson,
   readJson,
   removeFile,
   withFileLock,
@@ -21,6 +23,14 @@ const DEFAULT_MIN_AUTO_INTERVAL_MS = 60_000
 const DEFAULT_MIN_AUTO_WORD_DELTA = 50
 const DEFAULT_MAX_AUTO_SNAPSHOTS = 50
 const DEFAULT_MAX_TOTAL_SNAPSHOTS = 100
+const HISTORY_INDEX_FILENAME = 'index.json'
+const INDEX_READ_CONCURRENCY = 8
+
+interface ChapterHistoryIndex {
+  version: 1
+  nextSeq: number
+  snapshots: ChapterSnapshotSummary[]
+}
 
 export interface CreateSnapshotOptions {
   label?: string
@@ -60,8 +70,8 @@ export async function createChapterSnapshot(
     await ensureDir(historyDir)
     const contentHash = computeChapterContentHash(chapter)
     const wordCount = calculateWordCount(chapter.content)
-    const existingSummaries = await listChapterSnapshotsUnlocked(storagePath, chapter.id)
-    const latest = existingSummaries[0]
+    const index = await loadOrRebuildHistoryIndexUnlocked(storagePath, chapter.id)
+    const latest = index.snapshots[0]
 
     if (reason === 'auto' && latest) {
       if (latest.contentHash === contentHash) {
@@ -73,7 +83,13 @@ export async function createChapterSnapshot(
       const minInterval = options.minAutoIntervalMs ?? DEFAULT_MIN_AUTO_INTERVAL_MS
       const minWordDelta = options.minAutoWordDelta ?? DEFAULT_MIN_AUTO_WORD_DELTA
 
-      if (Number.isFinite(elapsedMs) && elapsedMs < minInterval && wordDelta < minWordDelta) {
+      // Treat negative elapsedMs (system clock jumped backward) as a clock discontinuity and allow the snapshot.
+      if (
+        Number.isFinite(elapsedMs) &&
+        elapsedMs >= 0 &&
+        elapsedMs < minInterval &&
+        wordDelta < minWordDelta
+      ) {
         return undefined
       }
     }
@@ -83,9 +99,11 @@ export async function createChapterSnapshot(
     }
 
     const now = new Date()
+    const seq = index.nextSeq + 1
     const snapshotId = `${now.getTime()}-${nanoid(6)}`
     const snapshot: ChapterSnapshot = {
       id: snapshotId,
+      seq,
       chapterId: chapter.id,
       bookId: chapter.bookId,
       seriesId: chapter.seriesId,
@@ -105,14 +123,24 @@ export async function createChapterSnapshot(
     const snapshotPath = getChapterSnapshotPath(storagePath, chapter.id, snapshotId)
     await writeJsonAtomic(snapshotPath, snapshot)
 
-    await pruneSnapshotsUnlocked(
+    const summary = toSnapshotSummary(snapshot)
+    const updatedSnapshots = sortSummariesDesc([summary, ...index.snapshots])
+    const prunedSnapshots = await pruneSnapshotsUnlocked(
       storagePath,
       chapter.id,
+      updatedSnapshots,
       options.maxAutoSnapshots ?? DEFAULT_MAX_AUTO_SNAPSHOTS,
-      options.maxTotalSnapshots ?? DEFAULT_MAX_TOTAL_SNAPSHOTS
+      options.maxTotalSnapshots ?? DEFAULT_MAX_TOTAL_SNAPSHOTS,
+      snapshotId
     )
 
-    return toSnapshotSummary(snapshot)
+    await writeHistoryIndexUnlocked(storagePath, chapter.id, {
+      version: 1,
+      nextSeq: seq,
+      snapshots: prunedSnapshots
+    })
+
+    return summary
   })
 }
 
@@ -121,7 +149,10 @@ export async function listChapterSnapshots(
   chapterId: string
 ): Promise<ChapterSnapshotSummary[]> {
   const historyDir = getChapterHistoryDir(storagePath, chapterId)
-  return withFileLock(historyDir, () => listChapterSnapshotsUnlocked(storagePath, chapterId))
+  return withFileLock(historyDir, async () => {
+    const index = await loadOrRebuildHistoryIndexUnlocked(storagePath, chapterId)
+    return index.snapshots
+  })
 }
 
 export async function getChapterSnapshot(
@@ -133,57 +164,126 @@ export async function getChapterSnapshot(
   return readJson<ChapterSnapshot>(snapshotPath)
 }
 
-async function listChapterSnapshotsUnlocked(
+function getHistoryIndexPath(storagePath: string, chapterId: string): string {
+  return join(getChapterHistoryDir(storagePath, chapterId), HISTORY_INDEX_FILENAME)
+}
+
+async function loadOrRebuildHistoryIndexUnlocked(
   storagePath: string,
   chapterId: string
-): Promise<ChapterSnapshotSummary[]> {
+): Promise<ChapterHistoryIndex> {
   const historyDir = getChapterHistoryDir(storagePath, chapterId)
-  const files = await listJsonFiles(historyDir)
-  const snapshots = await Promise.all(
-    files.map(async (filePath) => {
-      try {
-        const snapshot = await readJson<ChapterSnapshot>(filePath)
-        return toSnapshotSummary(snapshot)
-      } catch {
-        return undefined
-      }
-    })
+  const indexPath = getHistoryIndexPath(storagePath, chapterId)
+  const snapshotFiles = (await listJsonFiles(historyDir)).filter(
+    (filePath) => basename(filePath) !== HISTORY_INDEX_FILENAME
   )
 
-  return snapshots
-    .filter((entry): entry is ChapterSnapshotSummary => Boolean(entry?.id))
-    .sort((left, right) => {
-      const timeDiff = Date.parse(right.createdAt) - Date.parse(left.createdAt)
-      if (timeDiff !== 0) {
-        return timeDiff
+  try {
+    const parsed = await readExternalJson<Partial<ChapterHistoryIndex>>(indexPath)
+    if (
+      parsed &&
+      parsed.version === 1 &&
+      typeof parsed.nextSeq === 'number' &&
+      Array.isArray(parsed.snapshots) &&
+      parsed.snapshots.length === snapshotFiles.length
+    ) {
+      const fileIds = new Set(snapshotFiles.map((filePath) => basename(filePath, '.json')))
+      const indexMatchesDisk = parsed.snapshots.every((snap) => snap?.id && fileIds.has(snap.id))
+      if (indexMatchesDisk) {
+        return {
+          version: 1,
+          nextSeq: parsed.nextSeq,
+          snapshots: sortSummariesDesc(parsed.snapshots)
+        }
       }
-      return right.id.localeCompare(left.id)
-    })
+    }
+  } catch {
+    // Missing or stale index — rebuild from snapshot files below.
+  }
+
+  const summaries: ChapterSnapshotSummary[] = []
+  for (let i = 0; i < snapshotFiles.length; i += INDEX_READ_CONCURRENCY) {
+    const batch = snapshotFiles.slice(i, i + INDEX_READ_CONCURRENCY)
+    const batchResults = await Promise.all(
+      batch.map(async (filePath) => {
+        try {
+          const snapshot = await readJson<ChapterSnapshot>(filePath)
+          return toSnapshotSummary(snapshot)
+        } catch {
+          return undefined
+        }
+      })
+    )
+    for (const item of batchResults) {
+      if (item?.id) {
+        summaries.push(item)
+      }
+    }
+  }
+
+  const sorted = sortSummariesDesc(summaries)
+  const maxSeq = sorted.reduce((max, item) => Math.max(max, item.seq ?? 0), 0)
+  const rebuilt: ChapterHistoryIndex = {
+    version: 1,
+    nextSeq: Math.max(maxSeq, sorted.length),
+    snapshots: sorted
+  }
+
+  if (sorted.length > 0) {
+    await writeHistoryIndexUnlocked(storagePath, chapterId, rebuilt).catch(() => undefined)
+  }
+
+  return rebuilt
+}
+
+async function writeHistoryIndexUnlocked(
+  storagePath: string,
+  chapterId: string,
+  index: ChapterHistoryIndex
+): Promise<void> {
+  await writeJsonAtomic(getHistoryIndexPath(storagePath, chapterId), index)
+}
+
+function sortSummariesDesc(summaries: ChapterSnapshotSummary[]): ChapterSnapshotSummary[] {
+  return [...summaries].sort((left, right) => {
+    // Prefer monotonic sequence numbers when both have them so clock jumps never invert retention order.
+    if (typeof left.seq === 'number' && typeof right.seq === 'number' && left.seq !== right.seq) {
+      return right.seq - left.seq
+    }
+    const timeDiff = Date.parse(right.createdAt) - Date.parse(left.createdAt)
+    if (Number.isFinite(timeDiff) && timeDiff !== 0) {
+      return timeDiff
+    }
+    return right.id.localeCompare(left.id)
+  })
 }
 
 async function pruneSnapshotsUnlocked(
   storagePath: string,
   chapterId: string,
+  all: ChapterSnapshotSummary[],
   maxAutoSnapshots: number,
-  maxTotalSnapshots: number
-): Promise<void> {
-  const all = await listChapterSnapshotsUnlocked(storagePath, chapterId)
+  maxTotalSnapshots: number,
+  protectedSnapshotId?: string
+): Promise<ChapterSnapshotSummary[]> {
   const autoSnapshots = all.filter((item) => item.reason === 'auto')
   const toDelete = new Set<string>()
 
   if (autoSnapshots.length > maxAutoSnapshots) {
     for (const stale of autoSnapshots.slice(maxAutoSnapshots)) {
-      toDelete.add(stale.id)
+      if (stale.id !== protectedSnapshotId) {
+        toDelete.add(stale.id)
+      }
     }
   }
 
   const remaining = all.filter((item) => !toDelete.has(item.id))
   if (remaining.length > maxTotalSnapshots) {
-    // Evict disposable 'auto' snapshots first before ever touching manual/pre-restore/conflict checkpoints.
+    // Evict disposable 'auto' snapshots first, and never evict the checkpoint created by the current operation.
     const excessCount = remaining.length - maxTotalSnapshots
     const evictionOrder = [
-      ...remaining.filter((item) => item.reason === 'auto').reverse(),
-      ...remaining.filter((item) => item.reason !== 'auto').reverse()
+      ...remaining.filter((item) => item.reason === 'auto' && item.id !== protectedSnapshotId).reverse(),
+      ...remaining.filter((item) => item.reason !== 'auto' && item.id !== protectedSnapshotId).reverse()
     ]
     for (const overflow of evictionOrder.slice(0, excessCount)) {
       toDelete.add(overflow.id)
@@ -193,6 +293,8 @@ async function pruneSnapshotsUnlocked(
   for (const snapshotId of toDelete) {
     await removeFile(getChapterSnapshotPath(storagePath, chapterId, snapshotId))
   }
+
+  return all.filter((item) => !toDelete.has(item.id))
 }
 
 function toSnapshotSummary(snapshot: ChapterSnapshot): ChapterSnapshotSummary {

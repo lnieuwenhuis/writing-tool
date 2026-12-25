@@ -29,6 +29,7 @@ export const api: RendererApi = {
     create: (input) => ipcRenderer.invoke('chapters:create', input),
     get: (input) => ipcRenderer.invoke('chapters:get', input),
     update: (chapter) => ipcRenderer.invoke('chapters:update', chapter),
+    setStatus: (input) => ipcRenderer.invoke('chapters:set-status', input),
     save: (input) => ipcRenderer.invoke('chapters:save', input),
     delete: (input) => ipcRenderer.invoke('chapters:delete', input),
     reorder: (input) => ipcRenderer.invoke('chapters:reorder', input),

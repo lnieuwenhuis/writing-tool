@@ -245,15 +245,24 @@ async function syncChapters(
     existingChapters = await listChapters(storagePath, series.id, book.id)
   }
 
-  const orderedChapterIds = (await listChapterSummaries(storagePath, series.id, book.id))
+  const summaries = await listChapterSummaries(storagePath, series.id, book.id)
+  const summaryIdSet = new Set(summaries.map((chapter) => chapter.id))
+  const existingOrder = book.chapterOrder.filter((id) => summaryIdSet.has(id))
+  const existingOrderSet = new Set(existingOrder)
+
+  // Preserve the user's manual chapter order for established chapters; only append newly discovered chapters.
+  const newlyDiscoveredIds = summaries
+    .filter((chapter) => !existingOrderSet.has(chapter.id))
     .sort((left, right) => left.sortOrder - right.sortOrder)
     .map((chapter) => chapter.id)
 
-  if (!sameOrderedValues(book.chapterOrder, orderedChapterIds)) {
+  const mergedOrder = [...existingOrder, ...newlyDiscoveredIds]
+
+  if (!sameOrderedValues(book.chapterOrder, mergedOrder)) {
     await reorderChapters(storagePath, {
       seriesId: series.id,
       bookId: book.id,
-      chapterOrder: orderedChapterIds
+      chapterOrder: mergedOrder
     })
     return getBook(storagePath, series.id, book.id)
   }
@@ -363,7 +372,7 @@ function buildImportedChapterNotes(filePath: string): string {
   const extension = extname(filePath).toLowerCase()
 
   return extension === '.gdoc'
-    ? `Imported source: ${fileName}\nPath: ${filePath}`
+    ? `Imported source: ${fileName}\nPath: ${filePath}\n[google-import-pending]`
     : `Imported source file\nPath: ${filePath}`
 }
 

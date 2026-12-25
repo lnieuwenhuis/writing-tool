@@ -7,10 +7,120 @@ const activeLocks = new Map<string, Promise<void>>()
 const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
 const quarantinedFileFingerprints = new Map<string, string>()
 
+const LOCK_ACQUIRE_TIMEOUT_MS = 10_000
+const STALE_LOCK_MAX_AGE_MS = 30_000
+const UNSUPPORTED_DIR_SYNC_CODES = new Set([
+  'EINVAL',
+  'EBADF',
+  'EPERM',
+  'EISDIR',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EROFS',
+  'ENOSYS'
+])
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    return code === 'EPERM'
+  }
+}
+
+async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
+  try {
+    const raw = await fs.readFile(lockPath, 'utf-8')
+    const parsed = JSON.parse(raw) as { pid?: number; createdAt?: number }
+    const ageMs = typeof parsed.createdAt === 'number' ? Date.now() - parsed.createdAt : Infinity
+    const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
+    if (ownerDead || ageMs > STALE_LOCK_MAX_AGE_MS) {
+      await fs.unlink(lockPath).catch(() => undefined)
+      return true
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      return true
+    }
+    try {
+      const stat = await fs.stat(lockPath)
+      if (Date.now() - stat.mtimeMs > STALE_LOCK_MAX_AGE_MS) {
+        await fs.unlink(lockPath).catch(() => undefined)
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+  return false
+}
+
+async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Promise<void>> {
+  const lockPath = `${normalizedKey}.wtlock`
+  const lockDir = dirname(lockPath)
+  await ensureDir(lockDir)
+
+  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS
+  const token = `${process.pid}-${randomUUID()}`
+  let attempt = 0
+
+  while (true) {
+    try {
+      const handle = await fs.open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
+          'utf-8'
+        )
+      } finally {
+        await handle.close().catch(() => undefined)
+      }
+
+      return async () => {
+        await fs.unlink(lockPath).catch(() => undefined)
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'EEXIST') {
+        throw error
+      }
+
+      if (Date.now() >= deadline) {
+        const broke = await tryBreakStaleLock(lockPath)
+        if (broke) {
+          continue
+        }
+        throw new Error(`Timed out waiting for lock on ${normalizedKey}`)
+      }
+
+      if (attempt > 0 && attempt % 5 === 0) {
+        await tryBreakStaleLock(lockPath)
+      }
+
+      attempt += 1
+      const backoffMs = Math.min(100, 10 + attempt * 10)
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs))
+    }
+  }
+}
+
 export function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const normalizedKey = resolve(key)
   const previous = activeLocks.get(normalizedKey) ?? Promise.resolve()
-  const next = previous.then(fn)
+  const next = previous.then(async () => {
+    const releaseCrossProcess = await acquireCrossProcessLock(normalizedKey)
+    try {
+      return await fn()
+    } finally {
+      await releaseCrossProcess()
+    }
+  })
   // Attach a rejection sink so internal queue bookkeeping never emits an unhandledRejection.
   const tracked = next
     .then(
@@ -194,8 +304,13 @@ async function syncDirectoryBestEffort(dirPath: string): Promise<void> {
   try {
     dirHandle = await fs.open(dirPath, 'r')
     await dirHandle.sync()
-  } catch {
-    // Directory fsync is unsupported on some platforms/filesystems (e.g. Windows, network mounts).
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code && UNSUPPORTED_DIR_SYNC_CODES.has(code)) {
+      return
+    }
+    // Propagate genuine storage durability failures (e.g. EIO, ENOSPC, EDQUOT).
+    throw error
   } finally {
     if (dirHandle) {
       await dirHandle.close().catch(() => undefined)

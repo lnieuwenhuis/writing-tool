@@ -85,6 +85,21 @@ async function startFakeGoogleServer(state: FakeGoogleState): Promise<{
         return
       }
 
+      const fileMetaMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)$/)
+      if (fileMetaMatch && req.method === 'GET') {
+        const docId = decodeURIComponent(fileMetaMatch[1])
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify({
+            id: docId,
+            modifiedTime: '2026-12-26T00:00:00.000Z',
+            headRevisionId: 'rev-1'
+          })
+        )
+        return
+      }
+
       const exportMatch = url.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/)
       if (exportMatch && req.method === 'GET') {
         const docId = decodeURIComponent(exportMatch[1])

@@ -49,7 +49,10 @@ export async function exportBookToFile(
   }
 
   const book = await getBook(storagePath, request.seriesId, request.bookId)
-  const allChapters = await listChapters(storagePath, request.seriesId, request.bookId)
+  // Fail closed on unreadable/locked chapters so exports are never silently incomplete.
+  const allChapters = await listChapters(storagePath, request.seriesId, request.bookId, {
+    strict: true
+  })
 
   const selectedIds = request.chapterIds ? new Set(request.chapterIds) : undefined
   const chapters = selectedIds

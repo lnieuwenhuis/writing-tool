@@ -43,7 +43,11 @@ export async function listBibleEntries(input: {
     .sort((left, right) => left.name.localeCompare(right.name))
 }
 
-export async function saveBibleEntry(storagePath: string, entry: BibleEntry): Promise<BibleEntry> {
+export async function saveBibleEntry(
+  storagePath: string,
+  entry: BibleEntry,
+  options: { force?: boolean } = {}
+): Promise<BibleEntry> {
   const lockKey =
     entry.scope === 'series'
       ? getSeriesBibleDir(storagePath, entry.seriesId)
@@ -54,6 +58,24 @@ export async function saveBibleEntry(storagePath: string, entry: BibleEntry): Pr
     const existingPath = incomingId
       ? await findBibleEntryPath(storagePath, entry.scope, entry.seriesId, entry.bookId, incomingId)
       : undefined
+
+    if (existingPath && !options.force && entry.updatedAt) {
+      let existingOnDisk: BibleEntry | undefined
+      try {
+        existingOnDisk = await readJson<BibleEntry>(existingPath)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+          throw error
+        }
+      }
+      if (existingOnDisk && existingOnDisk.updatedAt && existingOnDisk.updatedAt !== entry.updatedAt) {
+        throw new Error(
+          `Story Bible entry "${existingOnDisk.name}" was modified in another window. Reload before saving.`
+        )
+      }
+    }
+
     const nextId = incomingId || nanoid(12)
     const now = new Date().toISOString()
 

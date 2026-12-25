@@ -86,13 +86,36 @@ export class DriveClient {
     return response.data.id ?? ''
   }
 
-  async updateDoc(fileId: string, html: string): Promise<void> {
-    await this.drive.files.update({
+  async getFileMetadata(
+    fileId: string
+  ): Promise<{ id: string; modifiedTime?: string; headRevisionId?: string }> {
+    const response = await this.drive.files.get({
       fileId,
+      fields: 'id,modifiedTime,headRevisionId'
+    })
+
+    return {
+      id: response.data.id ?? fileId,
+      modifiedTime: response.data.modifiedTime ?? undefined,
+      headRevisionId: response.data.headRevisionId ?? undefined
+    }
+  }
+
+  async updateDoc(
+    fileId: string,
+    html: string
+  ): Promise<{ modifiedTime?: string; headRevisionId?: string }> {
+    const response = await this.drive.files.update({
+      fileId,
+      fields: 'id,modifiedTime,headRevisionId',
       media: {
         mimeType: 'text/html',
         body: Readable.from([html])
       }
     })
+    return {
+      modifiedTime: response.data.modifiedTime ?? undefined,
+      headRevisionId: response.data.headRevisionId ?? undefined
+    }
   }
 }

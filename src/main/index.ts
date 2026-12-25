@@ -1,4 +1,5 @@
-import { app, shell, BrowserWindow, Menu, ipcMain, session } from 'electron'
+import { app, dialog, shell, BrowserWindow, Menu, ipcMain, session } from 'electron'
+import { promises as fs } from 'node:fs'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { APP_COPYRIGHT, APP_NAME, APP_WEBSITE } from '@shared/app-metadata'
@@ -8,7 +9,7 @@ import { isAllowedExternalUrl, isAllowedNavigationUrl } from './security/url-val
 import { attachWindowStatePersistence, getSavedWindowState } from './window-state'
 import icon from '../../resources/icon.png?asset'
 
-const FLUSH_BEFORE_CLOSE_TIMEOUT_MS = 3000
+const FLUSH_BEFORE_CLOSE_TIMEOUT_MS = 8000
 let isAppQuitting = false
 
 const PRODUCTION_CSP = [
@@ -100,11 +101,14 @@ async function createWindow(): Promise<void> {
     event.preventDefault()
     flushInProgress = true
 
-    const onFlushDone = (replyEvent: Electron.IpcMainEvent): void => {
-      if (replyEvent.sender !== mainWindow.webContents) {
-        return
+    let timeout: NodeJS.Timeout | undefined
+
+    const cleanup = (): void => {
+      if (timeout) {
+        clearTimeout(timeout)
+        timeout = undefined
       }
-      finishClose()
+      ipcMain.removeListener('app:flush-complete', onFlushDone)
     }
 
     const finishClose = (): void => {
@@ -113,8 +117,7 @@ async function createWindow(): Promise<void> {
       }
       readyToClose = true
       flushInProgress = false
-      clearTimeout(timeout)
-      ipcMain.removeListener('app:flush-complete', onFlushDone)
+      cleanup()
       if (!mainWindow.isDestroyed()) {
         mainWindow.close()
       }
@@ -123,14 +126,96 @@ async function createWindow(): Promise<void> {
       }
     }
 
-    const timeout = setTimeout(finishClose, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
-    ipcMain.on('app:flush-complete', onFlushDone)
+    const handleFlushFailure = async (
+      reason: string,
+      fallbackChapterJson?: string
+    ): Promise<void> => {
+      cleanup()
+      if (mainWindow.isDestroyed()) {
+        finishClose()
+        return
+      }
 
-    if (!mainWindow.webContents.isDestroyed()) {
-      mainWindow.webContents.send('app:flush-before-close')
-    } else {
+      const buttons = fallbackChapterJson
+        ? ['Cancel Close', 'Retry Save', 'Save Copy...', 'Close Without Saving']
+        : ['Cancel Close', 'Retry Save', 'Close Without Saving']
+
+      const choice = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Unsaved Changes',
+        message: 'WritingTool could not confirm that your latest chapter changes were saved.',
+        detail: reason,
+        buttons,
+        defaultId: 0,
+        cancelId: 0
+      })
+
+      if (choice.response === 1) {
+        // Retry Save
+        startFlush()
+        return
+      }
+
+      if (fallbackChapterJson && choice.response === 2) {
+        // Save Copy...
+        const saveResult = await dialog.showSaveDialog(mainWindow, {
+          title: 'Save Recovery Copy of Unsaved Chapter',
+          defaultPath: 'unsaved-chapter-recovery.json',
+          filters: [{ name: 'JSON Recovery File', extensions: ['json'] }]
+        })
+        if (!saveResult.canceled && saveResult.filePath) {
+          await fs.writeFile(saveResult.filePath, fallbackChapterJson, 'utf-8').catch(() => undefined)
+        }
+        flushInProgress = false
+        isAppQuitting = false
+        return
+      }
+
+      const discardIndex = fallbackChapterJson ? 3 : 2
+      if (choice.response === discardIndex) {
+        finishClose()
+        return
+      }
+
+      // Cancel Close
+      flushInProgress = false
+      isAppQuitting = false
+    }
+
+    const onFlushDone = (
+      replyEvent: Electron.IpcMainEvent,
+      payload?: { ok?: boolean; reason?: string; fallbackChapterJson?: string }
+    ): void => {
+      if (replyEvent.sender !== mainWindow.webContents) {
+        return
+      }
+      if (payload && payload.ok === false) {
+        void handleFlushFailure(
+          payload.reason || 'Saving failed before closing.',
+          payload.fallbackChapterJson
+        )
+        return
+      }
       finishClose()
     }
+
+    const startFlush = (): void => {
+      cleanup()
+      timeout = setTimeout(() => {
+        void handleFlushFailure(
+          'Saving timed out before closing. Your latest edits may not be written to disk yet.'
+        )
+      }, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
+      ipcMain.on('app:flush-complete', onFlushDone)
+
+      if (!mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('app:flush-before-close')
+      } else {
+        finishClose()
+      }
+    }
+
+    startFlush()
   })
 
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {

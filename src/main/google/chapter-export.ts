@@ -1,4 +1,5 @@
 import type { AppSettings, Chapter } from '@shared/types'
+import { extractText } from '@shared/utils'
 import type { JSONContent } from '@tiptap/core'
 import type { docs_v1 } from 'googleapis'
 import { isGdocPathWithinLibrary } from '../security/url-validation'
@@ -12,6 +13,10 @@ const REQUIRED_EXPORT_SCOPES = [
   'https://www.googleapis.com/auth/drive',
   'https://www.googleapis.com/auth/documents'
 ] as const
+
+export const GOOGLE_IMPORT_PENDING_MARKER = '[google-import-pending]'
+export const GOOGLE_DOC_REV_PREFIX = '[google-doc-rev:'
+export const GOOGLE_DOC_MTIME_PREFIX = '[google-doc-mtime:'
 
 const reportedExportWarnings = new Set<string>()
 
@@ -31,6 +36,14 @@ export async function exportChapterToSourceGoogleDoc(
     return false
   }
 
+  // Never overwrite an original Google Doc from an unimported placeholder or an empty draft.
+  if (chapter.notes?.includes(GOOGLE_IMPORT_PENDING_MARKER)) {
+    return false
+  }
+  if (!extractText(chapter.content).trim()) {
+    return false
+  }
+
   if (!hasRequiredExportScopes(googleAuth.grantedScopes)) {
     warnExportOnce(
       'missing-export-scopes',
@@ -47,6 +60,26 @@ export async function exportChapterToSourceGoogleDoc(
   const oauthClient = await buildConnectedOAuthClient(storagePath, googleAuth, options)
   const driveClient = new DriveClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
   const docsClient = new DocsClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
+
+  // Check remote revision/modifiedTime against our synced baseline so collaborator edits aren't overwritten.
+  const expectedRemoteRev = extractMarkerValue(chapter.notes, GOOGLE_DOC_REV_PREFIX)
+  const expectedRemoteMtime = extractMarkerValue(chapter.notes, GOOGLE_DOC_MTIME_PREFIX)
+  if (expectedRemoteRev || expectedRemoteMtime) {
+    const remoteMeta = await driveClient.getFileMetadata(pointer.docId)
+    const revChanged =
+      Boolean(expectedRemoteRev && remoteMeta.headRevisionId) &&
+      remoteMeta.headRevisionId !== expectedRemoteRev
+    const mtimeChanged =
+      !expectedRemoteRev &&
+      Boolean(expectedRemoteMtime && remoteMeta.modifiedTime) &&
+      remoteMeta.modifiedTime !== expectedRemoteMtime
+    if (revChanged || mtimeChanged) {
+      throw new Error(
+        'Remote Google Doc was modified since your last sync. Export aborted to avoid overwriting collaborator edits.'
+      )
+    }
+  }
+
   const html = wrapHtmlDocument(tipTapToGoogleDocsHtml(chapter.content))
 
   try {
@@ -85,6 +118,22 @@ export async function exportChapterToSourceGoogleDoc(
 function extractSourcePathFromChapterNotes(notes: string | undefined): string | undefined {
   const match = notes?.match(/^Path:\s+(.+)$/m)
   return match?.[1]?.trim()
+}
+
+function extractMarkerValue(notes: string | undefined, prefix: string): string | undefined {
+  if (!notes) {
+    return undefined
+  }
+  const start = notes.indexOf(prefix)
+  if (start === -1) {
+    return undefined
+  }
+  const valueStart = start + prefix.length
+  const end = notes.indexOf(']', valueStart)
+  if (end === -1) {
+    return undefined
+  }
+  return notes.slice(valueStart, end).trim() || undefined
 }
 
 async function readGoogleDocPointer(
