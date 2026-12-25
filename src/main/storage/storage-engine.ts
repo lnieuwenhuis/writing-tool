@@ -74,7 +74,21 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
     } finally {
       await recoverHandle.close().catch(() => undefined)
     }
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'EEXIST') {
+      // If a prior recovery process itself crashed while holding this per-token recovery lock,
+      // remove the abandoned recovery lock once its PID is dead so the next attempt can recover.
+      try {
+        const rawRec = await fs.readFile(recoverPath, 'utf-8')
+        const parsedRec = JSON.parse(rawRec) as { pid?: number }
+        if (typeof parsedRec.pid === 'number' && !isProcessAlive(parsedRec.pid)) {
+          await fs.unlink(recoverPath).catch(() => undefined)
+        }
+      } catch {
+        // Ignore transient read error.
+      }
+    }
     return false
   }
 

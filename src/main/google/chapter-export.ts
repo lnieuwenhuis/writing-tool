@@ -117,7 +117,13 @@ export async function exportChapterToSourceGoogleDoc(
 
   let styleUpdateResult: { styled: boolean; postStyleDocsRevisionId?: string } = { styled: false }
   try {
-    styleUpdateResult = await syncTableBackgroundColors(pointer.docId, chapter.content, docsClient)
+    styleUpdateResult = await syncTableBackgroundColors(
+      pointer.docId,
+      chapter.content,
+      docsClient,
+      driveClient,
+      updatedRemoteMeta
+    )
   } catch (error) {
     if (isDocsPermissionError(error)) {
       warnExportOnce(
@@ -249,7 +255,9 @@ type TableFillPatch = {
 async function syncTableBackgroundColors(
   documentId: string,
   content: JSONContent,
-  docsClient: DocsClient
+  docsClient: DocsClient,
+  driveClient: DriveClient,
+  expectedPostUploadMeta?: { headRevisionId?: string; modifiedTime?: string }
 ): Promise<{ styled: boolean; postStyleDocsRevisionId?: string }> {
   const fillPatches = collectTableFillPatches(content)
   if (fillPatches.length === 0) {
@@ -263,6 +271,23 @@ async function syncTableBackgroundColors(
   )
   if (tableStartIndexes.length === 0) {
     return { styled: false }
+  }
+
+  // Verify no collaborator edited the document between our Drive upload and this Docs read before styling.
+  if (expectedPostUploadMeta?.headRevisionId || expectedPostUploadMeta?.modifiedTime) {
+    const preStyleDriveMeta = await driveClient.getFileMetadata(documentId)
+    const revChanged =
+      Boolean(expectedPostUploadMeta.headRevisionId) &&
+      preStyleDriveMeta.headRevisionId !== expectedPostUploadMeta.headRevisionId
+    const mtimeChanged =
+      !expectedPostUploadMeta.headRevisionId &&
+      Boolean(expectedPostUploadMeta.modifiedTime) &&
+      preStyleDriveMeta.modifiedTime !== expectedPostUploadMeta.modifiedTime
+    if (revChanged || mtimeChanged) {
+      throw new Error(
+        'Remote Google Doc was modified by another editor before table styling could be applied.'
+      )
+    }
   }
 
   const requests = fillPatches.reduce<docs_v1.Schema$Request[]>((result, patch) => {
