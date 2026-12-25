@@ -2,8 +2,24 @@ import { generateHTML, generateJSON } from '@tiptap/html'
 import type { JSONContent } from '@tiptap/core'
 import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
 
+export function sanitizeIncomingHtml(html: string): string {
+  return html
+    .replace(/<\s*(script|iframe|object|embed|applet|noscript|template)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed|applet|meta|link|base)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\s+(href|src|action|xlink:href)\s*=\s*(["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html)[\s\S]*?\2/gi,
+      ''
+    )
+    .replace(
+      /\s+(href|src|action|xlink:href)\s*=\s*(?:javascript|vbscript|data\s*:\s*text\/html)[^\s>]*/gi,
+      ''
+    )
+}
+
 export function htmlToTipTap(html: string): JSONContent {
-  return generateJSON(inlineSimpleClassStyles(html), createRichTextBaseExtensions())
+  const sanitized = sanitizeIncomingHtml(html)
+  return generateJSON(inlineSimpleClassStyles(sanitized), createRichTextBaseExtensions())
 }
 
 export function tipTapToHtml(content: JSONContent): string {
@@ -86,8 +102,13 @@ function normalizeStyle(chunks: string[]): string {
     .join('; ')
 }
 
-function escapeHtmlAttribute(value: string): string {
-  return value.replace(/"/g, '&quot;')
+export function escapeHtmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
 function toGoogleDocsFriendlyHtml(html: string): string {

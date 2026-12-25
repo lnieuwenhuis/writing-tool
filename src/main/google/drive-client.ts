@@ -1,13 +1,25 @@
-import { Readable } from 'stream'
+import { Readable } from 'node:stream'
 import { google, type drive_v3 } from 'googleapis'
+import { assertLoopbackTestEndpoint } from '../security/url-validation'
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
 
 export class DriveClient {
   private readonly drive: drive_v3.Drive
 
-  constructor(auth: Parameters<typeof google.drive>[0]['auth']) {
+  constructor(
+    auth: Parameters<typeof google.drive>[0]['auth'],
+    options: { rootUrl?: string } = {}
+  ) {
+    const rootUrl = options.rootUrl
+      ? assertLoopbackTestEndpoint(options.rootUrl, 'Drive rootUrl')
+      : undefined
     this.drive = google.drive({
       version: 'v3',
-      auth
+      auth,
+      rootUrl
     })
   }
 
@@ -16,7 +28,7 @@ export class DriveClient {
   > {
     const queryParts = ["mimeType = 'application/vnd.google-apps.document'", 'trashed = false']
     if (parentId) {
-      queryParts.push(`'${parentId}' in parents`)
+      queryParts.push(`'${escapeDriveQueryValue(parentId)}' in parents`)
     }
 
     const response = await this.drive.files.list({
@@ -27,7 +39,10 @@ export class DriveClient {
     })
 
     return (response.data.files ?? [])
-      .filter((file): file is drive_v3.Schema$File & { id: string; name: string } => Boolean(file.id && file.name))
+      .filter(
+        (file): file is drive_v3.Schema$File & { id: string; name: string } =>
+          Boolean(file.id && file.name)
+      )
       .map((file) => ({
         id: file.id,
         name: file.name,

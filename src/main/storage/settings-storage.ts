@@ -8,6 +8,12 @@ import type {
   LocalBootstrapState,
   SetupStorageInput
 } from '@shared/types'
+import {
+  hasLegacyPlaintextSecrets,
+  readGoogleSecrets,
+  saveGoogleSecrets,
+  stripGoogleSecrets
+} from '../google/secret-store'
 import { detectGoogleDrive, getDetectedStoragePath } from './drive-detector'
 import {
   clearRecordedHealthIssues,
@@ -74,8 +80,48 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
   }
 
   try {
-    const settings = await readJson<AppSettings>(settingsPath)
-    return normalizeSettings(storagePath, settings)
+    const rawSettings = await readJson<AppSettings>(settingsPath)
+    let hasClientSecret = Boolean(rawSettings.googleAuth?.hasClientSecret)
+
+    if (hasLegacyPlaintextSecrets(rawSettings.googleAuth)) {
+      try {
+        const migrated = await saveGoogleSecrets(storagePath, {
+          clientSecret: rawSettings.googleAuth?.clientSecret,
+          accessToken: rawSettings.googleAuth?.accessToken,
+          refreshToken: rawSettings.googleAuth?.refreshToken,
+          expiryDate: rawSettings.googleAuth?.expiryDate
+        })
+        hasClientSecret = Boolean(migrated.clientSecret)
+        const sanitized = normalizeSettings(storagePath, {
+          ...rawSettings,
+          googleAuth: {
+            ...stripGoogleSecrets(rawSettings.googleAuth),
+            hasClientSecret
+          }
+        })
+        await withFileLock(settingsPath, async () => {
+          await writeJsonAtomic(settingsPath, sanitized)
+        })
+        return sanitized
+      } catch {
+        // If local secret store is unavailable (e.g. non-Electron unit test), still never leak secrets.
+      }
+    } else {
+      try {
+        const storedSecrets = await readGoogleSecrets(storagePath)
+        hasClientSecret = hasClientSecret || Boolean(storedSecrets.clientSecret)
+      } catch {
+        // Ignore when running outside Electron without a configured test secret store path.
+      }
+    }
+
+    return normalizeSettings(storagePath, {
+      ...rawSettings,
+      googleAuth: {
+        ...stripGoogleSecrets(rawSettings.googleAuth),
+        hasClientSecret
+      }
+    })
   } catch (error) {
     // Only replace settings with defaults on genuine JSON corruption (already quarantined by readJson).
     // Rethrow transient I/O/lock errors so valid settings are never overwritten.
@@ -98,8 +144,37 @@ export function createDefaultSettings(storagePath: string): AppSettings {
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
   const settingsPath = getSettingsPath(settings.storagePath)
+  let hasClientSecret = Boolean(settings.googleAuth?.hasClientSecret)
+
+  if (hasLegacyPlaintextSecrets(settings.googleAuth)) {
+    try {
+      const stored = await saveGoogleSecrets(settings.storagePath, {
+        clientSecret: settings.googleAuth?.clientSecret,
+        accessToken: settings.googleAuth?.accessToken,
+        refreshToken: settings.googleAuth?.refreshToken,
+        expiryDate: settings.googleAuth?.expiryDate
+      })
+      hasClientSecret = Boolean(stored.clientSecret)
+    } catch {
+      // Ignore if secret store is unavailable in non-Electron test context.
+    }
+  } else {
+    try {
+      const stored = await readGoogleSecrets(settings.storagePath)
+      hasClientSecret = hasClientSecret || Boolean(stored.clientSecret)
+    } catch {
+      // Ignore if secret store is unavailable in non-Electron test context.
+    }
+  }
+
   return withFileLock(settingsPath, async () => {
-    const normalized = normalizeSettings(settings.storagePath, settings)
+    const normalized = normalizeSettings(settings.storagePath, {
+      ...settings,
+      googleAuth: {
+        ...stripGoogleSecrets(settings.googleAuth),
+        hasClientSecret
+      }
+    })
     await writeJsonAtomic(settingsPath, normalized)
     return normalized
   })
@@ -233,16 +308,7 @@ function normalizeSettings(resolvedStoragePath: string, settings: AppSettings): 
     ...settings,
     // Always keep storagePath aligned with the actual directory it was loaded from (handles moved folders cleanly).
     storagePath: resolvedStoragePath,
-    googleAuth: {
-      connected: settings.googleAuth?.connected ?? false,
-      email: settings.googleAuth?.email,
-      clientId: settings.googleAuth?.clientId,
-      clientSecret: settings.googleAuth?.clientSecret,
-      accessToken: settings.googleAuth?.accessToken,
-      refreshToken: settings.googleAuth?.refreshToken,
-      expiryDate: settings.googleAuth?.expiryDate,
-      grantedScopes: settings.googleAuth?.grantedScopes
-    }
+    googleAuth: stripGoogleSecrets(settings.googleAuth)
   }
 }
 

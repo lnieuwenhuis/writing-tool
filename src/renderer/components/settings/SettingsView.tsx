@@ -8,6 +8,7 @@ export function SettingsView(): JSX.Element {
   const loadWorkspace = useAppStore((state) => state.loadWorkspace)
   const rerunSetup = useAppStore((state) => state.rerunSetup)
   const [draft, setDraft] = useState(settings)
+  const [clientSecretInput, setClientSecretInput] = useState('')
   const [hasLocalEdits, setHasLocalEdits] = useState(false)
   const [googleBusy, setGoogleBusy] = useState<'connect' | 'sync' | 'disconnect' | null>(null)
   const [googleFeedback, setGoogleFeedback] = useState<string>()
@@ -51,9 +52,10 @@ export function SettingsView(): JSX.Element {
     try {
       const connectedSettings = await window.api.google.connect({
         clientId: googleAuth.clientId.trim(),
-        clientSecret: googleAuth.clientSecret?.trim() || undefined
+        clientSecret: clientSecretInput.trim() || undefined
       })
       setDraft(connectedSettings)
+      setClientSecretInput('')
       setHasLocalEdits(false)
 
       const summary = await window.api.google.syncImports()
@@ -257,17 +259,13 @@ export function SettingsView(): JSX.Element {
               <Field label="Client Secret (Optional)">
                 <Input
                   type="password"
-                  value={googleAuth.clientSecret ?? ''}
-                  onChange={(event) =>
-                    updateDraft({
-                      ...draft,
-                      googleAuth: {
-                        ...googleAuth,
-                        connected: googleAuth.connected ?? false,
-                        clientSecret: event.target.value
-                      }
-                    })
+                  placeholder={
+                    googleAuth.hasClientSecret
+                      ? 'Stored securely on this device (leave blank to keep)'
+                      : 'Optional for Desktop OAuth clients'
                   }
+                  value={clientSecretInput}
+                  onChange={(event) => setClientSecretInput(event.target.value)}
                 />
               </Field>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
@@ -275,7 +273,7 @@ export function SettingsView(): JSX.Element {
               </div>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
                 `.gdoc` files only contain document pointers. Actual prose import and bible parsing require this one-time Google connection.
-                Desktop-app OAuth credentials may not include a client secret anymore. If Google doesn't show one, leave it blank. Existing imported docs require full Drive access, and table background colors require the Google Docs API too. If you connected before this change, disconnect and reconnect once after enabling both APIs in the same Google Cloud project.
+                Desktop-app OAuth credentials may not include a client secret anymore. If Google does not show one, leave it blank. Existing imported docs require full Drive access, and table background colors require the Google Docs API too. If you connected before this change, disconnect and reconnect once after enabling both APIs in the same Google Cloud project.
               </div>
               {googleFeedback ? (
                 <div className="rounded-2xl border border-success/30 bg-success/10 p-4 text-sm text-success">

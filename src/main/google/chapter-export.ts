@@ -1,10 +1,11 @@
 import type { AppSettings, Chapter } from '@shared/types'
 import type { JSONContent } from '@tiptap/core'
 import type { docs_v1 } from 'googleapis'
+import { isGdocPathWithinLibrary } from '../security/url-validation'
 import { DriveClient } from './drive-client'
 import { DocsClient } from './docs-client'
 import { tipTapToGoogleDocsHtml } from './docs-converter'
-import { buildConnectedOAuthClient } from './oauth'
+import { buildConnectedOAuthClient, type GoogleEndpointsConfig } from './oauth'
 import { readExternalJson } from '../storage/storage-engine'
 
 const REQUIRED_EXPORT_SCOPES = [
@@ -15,8 +16,10 @@ const REQUIRED_EXPORT_SCOPES = [
 const reportedExportWarnings = new Set<string>()
 
 export async function exportChapterToSourceGoogleDoc(
+  storagePath: string,
   chapter: Chapter,
-  settings: AppSettings
+  settings: AppSettings,
+  options: { endpoints?: GoogleEndpointsConfig } = {}
 ): Promise<boolean> {
   const googleAuth = settings.googleAuth
   if (!googleAuth?.connected || !googleAuth.clientId) {
@@ -24,7 +27,7 @@ export async function exportChapterToSourceGoogleDoc(
   }
 
   const sourcePath = extractSourcePathFromChapterNotes(chapter.notes)
-  if (!sourcePath || !sourcePath.endsWith('.gdoc')) {
+  if (!sourcePath || !isGdocPathWithinLibrary(storagePath, sourcePath)) {
     return false
   }
 
@@ -36,14 +39,14 @@ export async function exportChapterToSourceGoogleDoc(
     return false
   }
 
-  const pointer = await readGoogleDocPointer(sourcePath)
+  const pointer = await readGoogleDocPointer(storagePath, sourcePath)
   if (!pointer.docId) {
     return false
   }
 
-  const oauthClient = buildConnectedOAuthClient(googleAuth)
-  const driveClient = new DriveClient(oauthClient)
-  const docsClient = new DocsClient(oauthClient)
+  const oauthClient = await buildConnectedOAuthClient(storagePath, googleAuth, options)
+  const driveClient = new DriveClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
+  const docsClient = new DocsClient(oauthClient, { rootUrl: options.endpoints?.apiRootUrl })
   const html = wrapHtmlDocument(tipTapToGoogleDocsHtml(chapter.content))
 
   try {
@@ -85,10 +88,15 @@ function extractSourcePathFromChapterNotes(notes: string | undefined): string | 
 }
 
 async function readGoogleDocPointer(
+  storagePath: string,
   filePath: string
 ): Promise<{
   docId?: string
 }> {
+  if (!isGdocPathWithinLibrary(storagePath, filePath)) {
+    return {}
+  }
+
   try {
     const pointer = await readExternalJson<{
       doc_id?: string
