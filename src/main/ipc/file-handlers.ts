@@ -390,10 +390,13 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     }
 
     const googleAuth = await connectGoogleAccount(storagePath, input)
-    return saveSettings({
-      ...settings,
-      googleAuth
-    })
+    return saveSettings(
+      {
+        ...settings,
+        googleAuth
+      },
+      { skipLegacyMigration: true }
+    )
   })
 
   ipcMain.handle('google:sync-imports', async () => {
@@ -415,16 +418,19 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
 
     await clearGoogleTokens(storagePath)
 
-    return saveSettings({
-      ...settings,
-      googleAuth: stripGoogleSecrets({
-        ...settings.googleAuth,
-        connected: false,
-        expiryDate: undefined,
-        email: undefined,
-        grantedScopes: undefined
-      })
-    })
+    return saveSettings(
+      {
+        ...settings,
+        googleAuth: stripGoogleSecrets({
+          ...settings.googleAuth,
+          connected: false,
+          expiryDate: undefined,
+          email: undefined,
+          grantedScopes: undefined
+        })
+      },
+      { skipLegacyMigration: true }
+    )
   })
 }
 

@@ -309,5 +309,32 @@ describe('Electron & IPC security hardening', () => {
     await expect(saveSettings(loadedFailed!)).rejects.toThrow()
     const stillPreserved = await fs.readFile(legacySettingsPath, 'utf-8')
     expect(stillPreserved).toContain('only-copy-refresh-token')
+
+    // 3. Saving settings on an unconnected second device must NOT disable sync on Device A
+    const deviceASecrets = join(tempDir, 'deviceA-secrets.json')
+    const deviceBSecrets = join(tempDir, 'deviceB-secrets.json')
+    setSecretStorePathForTests(deviceASecrets)
+    await saveSettings({
+      ...createDefaultSettings(storagePath),
+      googleAuth: {
+        connected: true,
+        email: 'author@example.com',
+        clientId: 'client-123',
+        accessToken: 'device-a-token',
+        refreshToken: 'device-a-refresh'
+      }
+    })
+
+    // Device B (no local tokens) loads & saves an unrelated preference
+    setSecretStorePathForTests(deviceBSecrets)
+    const deviceBLoaded = await loadSettings(storagePath)
+    expect(deviceBLoaded?.googleAuth?.connected).toBe(false)
+    await saveSettings({ ...deviceBLoaded!, dailyWordCountGoal: 1500 })
+
+    // Device A still has valid local tokens and remains connected
+    setSecretStorePathForTests(deviceASecrets)
+    const deviceAReloaded = await loadSettings(storagePath)
+    expect(deviceAReloaded?.dailyWordCountGoal).toBe(1500)
+    expect(deviceAReloaded?.googleAuth?.connected).toBe(true)
   })
 })
