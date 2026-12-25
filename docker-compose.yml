@@ -1,0 +1,27 @@
+name: writing-tool
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: writing-tool-dev:latest
+    user: "1000:1000"
+    working_dir: /workspace
+    shm_size: "1gb"
+    mem_limit: "4g"
+    memswap_limit: "5g"
+    init: true
+    environment:
+      HOME: /home/node
+      CI: "true"
+      ELECTRON_DISABLE_SECURITY_WARNINGS: "true"
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    volumes:
+      - .:/workspace
+      - writing_tool_npm_cache:/home/node/.npm
+      - writing_tool_electron_cache:/home/node/.cache
+
+volumes:
+  writing_tool_npm_cache:
+  writing_tool_electron_cache:

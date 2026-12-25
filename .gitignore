@@ -4,6 +4,9 @@ out
 .electron-dev-dist
 .DS_Store
 .eslintcache
+test-results
+playwright-report
+coverage
 *.log*
 /index.js
 /index-*.js
