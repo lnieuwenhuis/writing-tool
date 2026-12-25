@@ -34,7 +34,6 @@ function isProcessAlive(pid: number): boolean {
 }
 
 const RECOVERY_TOMBSTONE_TTL_MS = 30_000
-const MAX_RECOVERY_HOPS = 5
 
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   let deadToken: string | undefined
@@ -73,7 +72,7 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   let chainPath = `${lockPath}.recover.${safeDeadToken}`
   let acquiredRecovery = false
 
-  for (let hop = 0; hop < MAX_RECOVERY_HOPS; hop += 1) {
+  for (let hop = 0; ; hop += 1) {
     try {
       const recoverHandle = await fs.open(chainPath, 'wx', 0o600)
       try {
