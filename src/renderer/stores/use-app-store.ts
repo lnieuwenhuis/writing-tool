@@ -46,15 +46,23 @@ interface AppState {
   books: Book[]
   chapters: ChapterSummary[]
   currentChapter?: Chapter
+  lastOpenedChapterId?: string
   selectedSeriesId?: string
   selectedBookId?: string
   centerView: CenterView
   bibleEntries: BibleEntry[]
+  allBibleEntries: BibleEntry[]
+  bookArcEntries: BibleEntry[]
   bibleScope: BibleScope
   bibleCategoryId?: string
   bibleSearchQuery: string
   bibleFormEntry?: BibleEntry | null
   bibleFormOpen: boolean
+  bibleDetailEntry?: BibleEntry | null
+  searchModalOpen: boolean
+  exportModalOpen: boolean
+  pendingInsertText?: { id: number; text: string }
+  pendingSearchHighlight?: { chapterId: string; query: string }
   recentSessions: WordCountSession[]
   saveState: SaveState
   saveError?: string
@@ -71,11 +79,18 @@ interface AppState {
   completeSetup: (input: { storagePath: string; manualStoragePath?: boolean }) => Promise<void>
   relocateWorkspace: (storagePath: string) => Promise<void>
   createSeries: (name: string) => Promise<void>
+  updateSeriesMeta: (seriesId: string, patch: Partial<Pick<Series, 'name' | 'description'>>) => Promise<void>
   createBook: (title: string) => Promise<void>
-  createChapter: (title: string) => Promise<void>
+  updateBookMeta: (
+    bookId: string,
+    patch: Partial<Pick<Book, 'title' | 'subtitle' | 'description' | 'wordCountGoal'>>
+  ) => Promise<void>
+  createChapter: (title: string) => Promise<ChapterSummary | undefined>
+  deleteChapter: (chapterId: string) => Promise<void>
+  reorderBookChapters: (chapterOrder: string[]) => Promise<void>
   selectSeries: (seriesId: string) => Promise<void>
   selectBook: (bookId: string) => Promise<void>
-  openChapter: (chapterId: string) => Promise<void>
+  openChapter: (chapterId: string, highlightQuery?: string) => Promise<void>
   openAdjacentChapter: (direction: 'prev' | 'next') => Promise<void>
   setCenterView: (view: CenterView) => void
   updateCurrentChapter: (updater: ChapterUpdater) => void
@@ -86,13 +101,23 @@ interface AppState {
   restoreChapterSnapshot: (snapshotId: string) => Promise<void>
   setChapterStatus: (chapterId: string, status: ChapterStatus) => Promise<void>
   loadBibleEntries: (scope?: BibleScope) => Promise<void>
+  loadAllRelevantBibleEntries: () => Promise<void>
+  loadBookArcs: (bookId?: string) => Promise<void>
+  saveArcEntry: (entry: BibleEntry) => Promise<BibleEntry | undefined>
+  deleteArcEntry: (entryId: string, bookId: string) => Promise<void>
   setBibleScope: (scope: BibleScope) => Promise<void>
   setBibleCategoryId: (categoryId?: string) => void
   setBibleSearchQuery: (query: string) => void
   openBibleForm: (entry?: BibleEntry | null) => void
   closeBibleForm: () => void
+  openBibleDetail: (entry: BibleEntry | null) => void
   saveBibleEntry: (entry: BibleEntry) => Promise<void>
   deleteBibleEntry: (entryId: string) => Promise<void>
+  setSearchModalOpen: (open: boolean) => void
+  setExportModalOpen: (open: boolean) => void
+  requestInsertIntoEditor: (text: string) => void
+  clearPendingInsert: () => void
+  clearPendingSearchHighlight: () => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   toggleBiblePanel: () => Promise<void>
   toggleFocusMode: () => Promise<void>
@@ -114,10 +139,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   chapters: [],
   centerView: defaultCenterView,
   bibleEntries: [],
+  allBibleEntries: [],
+  bookArcEntries: [],
   bibleScope: 'series',
   bibleSearchQuery: '',
   bibleFormEntry: null,
   bibleFormOpen: false,
+  bibleDetailEntry: null,
+  searchModalOpen: false,
+  exportModalOpen: false,
   recentSessions: [],
   saveState: 'idle',
   chapterSnapshots: [],
@@ -209,8 +239,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       if (selectedSeriesId) {
         await get().loadBibleEntries(get().bibleScope)
+        await get().loadAllRelevantBibleEntries()
       } else if (selectedBookId) {
         await get().loadBibleEntries('book')
+      }
+
+      if (selectedBookId) {
+        await get().loadBookArcs(selectedBookId)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load workspace'
@@ -286,11 +321,32 @@ export const useAppStore = create<AppState>((set, get) => ({
         selectedSeriesId: series.id,
         selectedBookId: undefined,
         currentChapter: undefined,
+        lastOpenedChapterId: undefined,
+        bookArcEntries: [],
         centerView: { type: 'dashboard' }
       }))
       await get().loadBibleEntries('series')
+      await get().loadAllRelevantBibleEntries()
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to create series' })
+    }
+  },
+
+  updateSeriesMeta: async (seriesId, patch) => {
+    const existing = get().series.find((item) => item.id === seriesId)
+    if (!existing) {
+      return
+    }
+    try {
+      workspaceMutationVersion += 1
+      const updated = await window.api.series.update({ ...existing, ...patch })
+      set((state) => ({
+        series: state.series
+          .map((item) => (item.id === updated.id ? updated : item))
+          .sort((left, right) => left.name.localeCompare(right.name))
+      }))
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to update series' })
     }
   },
 
@@ -314,24 +370,44 @@ export const useAppStore = create<AppState>((set, get) => ({
         books: [...state.books, book],
         selectedBookId: book.id,
         currentChapter: undefined,
+        lastOpenedChapterId: undefined,
+        bookArcEntries: [],
         centerView: { type: 'dashboard' }
       }))
       await get().loadBibleEntries(get().bibleScope)
+      await get().loadAllRelevantBibleEntries()
+      await get().loadBookArcs(book.id)
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to create book' })
+    }
+  },
+
+  updateBookMeta: async (bookId, patch) => {
+    const existing = get().books.find((item) => item.id === bookId)
+    if (!existing) {
+      return
+    }
+    try {
+      workspaceMutationVersion += 1
+      const updated = await window.api.books.update({ ...existing, ...patch })
+      set((state) => ({
+        books: state.books.map((item) => (item.id === updated.id ? updated : item))
+      }))
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to update book' })
     }
   },
 
   createChapter: async (title) => {
     const { selectedSeriesId, selectedBookId } = get()
     if (!selectedSeriesId || !selectedBookId) {
-      return
+      return undefined
     }
 
     try {
       const saved = await get().saveCurrentChapter()
       if (!saved) {
-        return
+        return undefined
       }
 
       workspaceMutationVersion += 1
@@ -344,8 +420,67 @@ export const useAppStore = create<AppState>((set, get) => ({
         chapters: [...state.chapters, chapter]
       }))
       await get().openChapter(chapter.id)
+      return chapter
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to create chapter' })
+      return undefined
+    }
+  },
+
+  deleteChapter: async (chapterId) => {
+    const summary = get().chapters.find((entry) => entry.id === chapterId)
+    if (!summary) {
+      return
+    }
+
+    try {
+      workspaceMutationVersion += 1
+      await window.api.chapters.delete({
+        seriesId: summary.seriesId,
+        bookId: summary.bookId,
+        chapterId: summary.id
+      })
+      set((state) => {
+        const isCurrent = state.currentChapter?.id === chapterId
+        return {
+          chapters: state.chapters.filter((entry) => entry.id !== chapterId),
+          currentChapter: isCurrent ? undefined : state.currentChapter,
+          lastOpenedChapterId:
+            state.lastOpenedChapterId === chapterId ? undefined : state.lastOpenedChapterId,
+          centerView:
+            state.centerView.type === 'chapter' && state.centerView.chapterId === chapterId
+              ? { type: 'dashboard' }
+              : state.centerView,
+          isChapterDirty: isCurrent ? false : state.isChapterDirty,
+          chapterConflict: isCurrent ? undefined : state.chapterConflict
+        }
+      })
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to delete chapter' })
+    }
+  },
+
+  reorderBookChapters: async (chapterOrder) => {
+    const { selectedSeriesId, selectedBookId } = get()
+    if (!selectedSeriesId || !selectedBookId) {
+      return
+    }
+
+    try {
+      workspaceMutationVersion += 1
+      const reordered = await window.api.chapters.reorder({
+        seriesId: selectedSeriesId,
+        bookId: selectedBookId,
+        chapterOrder
+      })
+      set((state) => ({
+        chapters: [
+          ...state.chapters.filter((chapter) => chapter.bookId !== selectedBookId),
+          ...reordered
+        ]
+      }))
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to reorder chapters' })
     }
   },
 
@@ -361,6 +496,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedSeriesId: seriesId,
       selectedBookId: firstBook?.id,
       currentChapter: undefined,
+      lastOpenedChapterId: undefined,
       chapterSnapshots: [],
       chapterConflict: undefined,
       isChapterDirty: false,
@@ -370,6 +506,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       centerView: { type: 'dashboard' }
     })
     await get().loadBibleEntries(get().bibleScope)
+    await get().loadAllRelevantBibleEntries()
+    if (firstBook) {
+      await get().loadBookArcs(firstBook.id)
+    } else {
+      set({ bookArcEntries: [] })
+    }
   },
 
   selectBook: async (bookId) => {
@@ -383,6 +525,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedBookId: bookId,
       selectedSeriesId: book?.seriesId,
       currentChapter: undefined,
+      lastOpenedChapterId: undefined,
       chapterSnapshots: [],
       chapterConflict: undefined,
       isChapterDirty: false,
@@ -392,9 +535,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       centerView: { type: 'dashboard' }
     })
     await get().loadBibleEntries(get().bibleScope)
+    await get().loadAllRelevantBibleEntries()
+    await get().loadBookArcs(bookId)
   },
 
-  openChapter: async (chapterId) => {
+  openChapter: async (chapterId, highlightQuery) => {
     const chapterSummary = get().chapters.find((entry) => entry.id === chapterId)
     if (!chapterSummary) {
       return
@@ -405,7 +550,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         centerView: { type: 'chapter', chapterId },
         selectedSeriesId: chapterSummary.seriesId,
-        selectedBookId: chapterSummary.bookId
+        selectedBookId: chapterSummary.bookId,
+        lastOpenedChapterId: chapterId,
+        pendingSearchHighlight: highlightQuery ? { chapterId, query: highlightQuery } : undefined
       })
       return
     }
@@ -431,6 +578,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       set({
         currentChapter: chapter,
+        lastOpenedChapterId: chapterId,
         selectedSeriesId: chapter.seriesId,
         selectedBookId: chapter.bookId,
         centerView: { type: 'chapter', chapterId },
@@ -440,7 +588,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         saveState: 'idle',
         saveError: undefined,
         saveErrorChapterId: undefined,
-        saveWarning: undefined
+        saveWarning: undefined,
+        pendingSearchHighlight: highlightQuery ? { chapterId, query: highlightQuery } : undefined
       })
     } catch (error) {
       if (requestSeq !== openChapterRequestSeq) {
@@ -644,6 +793,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const latestState = get()
     if (
+      chapterRestoreSeq === restoreSeqAtStart &&
       latestState.currentChapter &&
       latestState.isChapterDirty &&
       latestState.saveState !== 'error' &&
@@ -871,6 +1021,103 @@ export const useAppStore = create<AppState>((set, get) => ({
   setBibleSearchQuery: (query) => set({ bibleSearchQuery: query }),
   openBibleForm: (entry) => set({ bibleFormEntry: entry ?? null, bibleFormOpen: true }),
   closeBibleForm: () => set({ bibleFormEntry: null, bibleFormOpen: false }),
+  openBibleDetail: (entry) => set({ bibleDetailEntry: entry }),
+  setSearchModalOpen: (open) => set({ searchModalOpen: open }),
+  setExportModalOpen: (open) => set({ exportModalOpen: open }),
+  requestInsertIntoEditor: (text) =>
+    set({ pendingInsertText: { id: Date.now(), text } }),
+  clearPendingInsert: () => set({ pendingInsertText: undefined }),
+  clearPendingSearchHighlight: () => set({ pendingSearchHighlight: undefined }),
+
+  loadAllRelevantBibleEntries: async () => {
+    const { selectedSeriesId, selectedBookId } = get()
+    if (!selectedSeriesId) {
+      set({ allBibleEntries: [] })
+      return
+    }
+    try {
+      const seriesEntries = await window.api.bible.list({
+        scope: 'series',
+        seriesId: selectedSeriesId
+      })
+      const bookEntries = selectedBookId
+        ? await window.api.bible.list({
+            scope: 'book',
+            seriesId: selectedSeriesId,
+            bookId: selectedBookId
+          })
+        : []
+      set({ allBibleEntries: [...seriesEntries, ...bookEntries] })
+    } catch {
+      // Non-fatal for mention detection.
+    }
+  },
+
+  loadBookArcs: async (bookId = get().selectedBookId) => {
+    const { selectedSeriesId } = get()
+    if (!selectedSeriesId || !bookId) {
+      set({ bookArcEntries: [] })
+      return
+    }
+    try {
+      const entries = await window.api.bible.list({
+        scope: 'book',
+        seriesId: selectedSeriesId,
+        bookId
+      })
+      set({
+        bookArcEntries: entries
+          .filter((entry) => entry.categoryId === 'arcs')
+          .sort((left, right) => left.name.localeCompare(right.name))
+      })
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to load book arcs' })
+    }
+  },
+
+  saveArcEntry: async (entry) => {
+    try {
+      const saved = await window.api.bible.save(entry)
+      set((state) => ({
+        bookArcEntries: upsertById(state.bookArcEntries, saved).sort((left, right) =>
+          left.name.localeCompare(right.name)
+        ),
+        bibleEntries:
+          state.bibleScope === 'book' && state.selectedBookId === saved.bookId
+            ? upsertById(state.bibleEntries, saved).sort((left, right) =>
+                left.name.localeCompare(right.name)
+              )
+            : state.bibleEntries,
+        allBibleEntries: upsertById(state.allBibleEntries, saved)
+      }))
+      return saved
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to save arc' })
+      throw error
+    }
+  },
+
+  deleteArcEntry: async (entryId, bookId) => {
+    const { selectedSeriesId } = get()
+    if (!selectedSeriesId) {
+      return
+    }
+    try {
+      await window.api.bible.delete({
+        entryId,
+        scope: 'book',
+        seriesId: selectedSeriesId,
+        bookId
+      })
+      set((state) => ({
+        bookArcEntries: state.bookArcEntries.filter((entry) => entry.id !== entryId),
+        bibleEntries: state.bibleEntries.filter((entry) => entry.id !== entryId),
+        allBibleEntries: state.allBibleEntries.filter((entry) => entry.id !== entryId)
+      }))
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Failed to delete arc' })
+    }
+  },
 
   saveBibleEntry: async (entry) => {
     try {
@@ -879,6 +1126,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         bibleEntries: upsertById(state.bibleEntries, saved).sort((left, right) =>
           left.name.localeCompare(right.name)
         ),
+        allBibleEntries: upsertById(state.allBibleEntries, saved),
+        bookArcEntries:
+          saved.scope === 'book' && saved.categoryId === 'arcs' && saved.bookId === state.selectedBookId
+            ? upsertById(state.bookArcEntries, saved).sort((left, right) =>
+                left.name.localeCompare(right.name)
+              )
+            : state.bookArcEntries,
+        bibleDetailEntry: state.bibleDetailEntry?.id === saved.id ? saved : state.bibleDetailEntry,
         bibleFormOpen: false,
         bibleFormEntry: null
       }))
@@ -903,7 +1158,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
 
       set((state) => ({
-        bibleEntries: state.bibleEntries.filter((entry) => entry.id !== entryId)
+        bibleEntries: state.bibleEntries.filter((entry) => entry.id !== entryId),
+        allBibleEntries: state.allBibleEntries.filter((entry) => entry.id !== entryId),
+        bookArcEntries: state.bookArcEntries.filter((entry) => entry.id !== entryId),
+        bibleDetailEntry: state.bibleDetailEntry?.id === entryId ? null : state.bibleDetailEntry
       }))
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to delete bible entry' })

@@ -19,13 +19,19 @@ export const api: RendererApi = {
   },
   books: {
     create: (input) => ipcRenderer.invoke('books:create', input),
-    update: (book) => ipcRenderer.invoke('books:update', book)
+    update: (book) => ipcRenderer.invoke('books:update', book),
+    search: (input) => ipcRenderer.invoke('books:search', input),
+    replace: (input) => ipcRenderer.invoke('books:replace', input),
+    export: (input) => ipcRenderer.invoke('books:export', input),
+    pickExportPath: (input) => ipcRenderer.invoke('books:pick-export-path', input)
   },
   chapters: {
     create: (input) => ipcRenderer.invoke('chapters:create', input),
     get: (input) => ipcRenderer.invoke('chapters:get', input),
     update: (chapter) => ipcRenderer.invoke('chapters:update', chapter),
     save: (input) => ipcRenderer.invoke('chapters:save', input),
+    delete: (input) => ipcRenderer.invoke('chapters:delete', input),
+    reorder: (input) => ipcRenderer.invoke('chapters:reorder', input),
     history: {
       list: (input) => ipcRenderer.invoke('chapters:history:list', input),
       get: (input) => ipcRenderer.invoke('chapters:history:get', input),

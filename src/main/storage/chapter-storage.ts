@@ -9,7 +9,14 @@ import type {
   ChapterSummary
 } from '@shared/types'
 import { calculateWordCount, normalizeSceneBeat } from '@shared/utils'
-import { fileExists, listJsonFiles, readJson, withFileLock, writeJsonAtomic } from './storage-engine'
+import {
+  fileExists,
+  listJsonFiles,
+  readJson,
+  removeFile,
+  withFileLock,
+  writeJsonAtomic
+} from './storage-engine'
 import { getBook, writeBookUnlocked } from './book-storage'
 import { getBookFilePath, getChapterFilePath, getChaptersDir } from './path-utils'
 import {
@@ -286,6 +293,63 @@ export async function restoreChapterFromSnapshot(
       preRestoreSnapshotId
     }
   })
+}
+
+export async function deleteChapter(
+  storagePath: string,
+  input: { seriesId: string; bookId: string; chapterId: string }
+): Promise<void> {
+  const bookFilePath = getBookFilePath(storagePath, input.seriesId, input.bookId)
+  const chapterPath = getChapterFilePath(
+    storagePath,
+    input.seriesId,
+    input.bookId,
+    input.chapterId
+  )
+
+  await withFileLock(bookFilePath, async () => {
+    await withFileLock(chapterPath, async () => {
+      if (await fileExists(chapterPath)) {
+        try {
+          const existing = normalizeChapter(await readJson<Chapter>(chapterPath))
+          await createChapterSnapshot(storagePath, existing, 'manual', {
+            label: `Backup before deleting "${existing.title}"`
+          })
+        } catch {
+          // Proceed with deletion even if corrupt.
+        }
+        await removeFile(chapterPath)
+      }
+    })
+
+    try {
+      const book = await getBook(storagePath, input.seriesId, input.bookId)
+      const nextOrder = book.chapterOrder.filter((id) => id !== input.chapterId)
+      await writeBookUnlocked(storagePath, {
+        ...book,
+        chapterOrder: nextOrder
+      })
+    } catch {
+      // Book may already be removed.
+    }
+  })
+}
+
+export async function reorderChapters(
+  storagePath: string,
+  input: { seriesId: string; bookId: string; chapterOrder: string[] }
+): Promise<ChapterSummary[]> {
+  const bookFilePath = getBookFilePath(storagePath, input.seriesId, input.bookId)
+
+  await withFileLock(bookFilePath, async () => {
+    const book = await getBook(storagePath, input.seriesId, input.bookId)
+    await writeBookUnlocked(storagePath, {
+      ...book,
+      chapterOrder: input.chapterOrder
+    })
+  })
+
+  return listChapterSummaries(storagePath, input.seriesId, input.bookId)
 }
 
 export function normalizeChapter(chapter: Chapter): Chapter {

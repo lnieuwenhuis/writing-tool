@@ -105,7 +105,7 @@ export function SetupWizard(): JSX.Element {
             <div>
               <h1 className="text-2xl font-semibold text-text">Sync Setup</h1>
               <p className="mt-2 text-sm text-textMuted">
-                We checked your machine for Google Drive and the `Writing` folder.
+                We checked your machine for Google Drive and the Writing folder.
               </p>
             </div>
 
@@ -137,10 +137,17 @@ export function SetupWizard(): JSX.Element {
             ) : null}
 
             <div className="rounded-2xl border border-border bg-panelAlt p-5">
-              <label className="mb-2 block text-sm font-medium text-text">Storage path</label>
-              <Input value={storagePath} onChange={(event) => setStoragePath(event.target.value)} />
+              <label htmlFor="setup-storage-path" className="mb-2 block text-sm font-medium text-text">
+                Storage path
+              </label>
+              <Input
+                id="setup-storage-path"
+                value={storagePath}
+                onChange={(event) => setStoragePath(event.target.value)}
+              />
               <p className="mt-2 text-xs text-textMuted">
-                Advanced users can override the detected path here. The selected folder will contain `settings.json`, `sessions/`, and `series/`.
+                Advanced users can override the detected path here. The selected folder will contain
+                settings.json, sessions/, and series/.
               </p>
             </div>
 

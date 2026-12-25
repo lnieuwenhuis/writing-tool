@@ -2,16 +2,24 @@ import type { IpcMain } from 'electron'
 import type {
   AppSettings,
   BibleEntry,
+  BookExportFormat,
+  BookExportRequest,
+  BookReplaceRequest,
+  BookSearchRequest,
   Chapter,
   ChapterSaveInput,
   ChapterSaveResult,
   SetupStorageInput
 } from '@shared/types'
+import { exportBookToFile, pickExportOutputPath } from '../export/book-exporter'
+import { replaceInBookChapters, searchBookWorkspace } from '../storage/book-search'
 import { createBook, updateBook } from '../storage/book-storage'
 import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/bible-storage'
 import {
   createChapter,
+  deleteChapter,
   getChapter,
+  reorderChapters,
   restoreChapterFromSnapshot,
   saveChapterWithConflictCheck
 } from '../storage/chapter-storage'
@@ -102,10 +110,48 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     return updateBook(storagePath, book)
   })
 
+  ipcMain.handle('books:search', async (_event, input: BookSearchRequest) => {
+    const storagePath = await requireStoragePath()
+    return searchBookWorkspace(storagePath, input)
+  })
+
+  ipcMain.handle('books:replace', async (_event, input: BookReplaceRequest) => {
+    const storagePath = await requireStoragePath()
+    return replaceInBookChapters(storagePath, input)
+  })
+
+  ipcMain.handle('books:export', async (_event, input: BookExportRequest) => {
+    const storagePath = await requireStoragePath()
+    return exportBookToFile(storagePath, input)
+  })
+
+  ipcMain.handle(
+    'books:pick-export-path',
+    async (_event, input: { defaultFileName: string; format: BookExportFormat }) => {
+      return pickExportOutputPath(input)
+    }
+  )
+
   ipcMain.handle('chapters:create', async (_event, input) => {
     const storagePath = await requireStoragePath()
     return createChapter(storagePath, input)
   })
+
+  ipcMain.handle(
+    'chapters:delete',
+    async (_event, input: { seriesId: string; bookId: string; chapterId: string }) => {
+      const storagePath = await requireStoragePath()
+      return deleteChapter(storagePath, input)
+    }
+  )
+
+  ipcMain.handle(
+    'chapters:reorder',
+    async (_event, input: { seriesId: string; bookId: string; chapterOrder: string[] }) => {
+      const storagePath = await requireStoragePath()
+      return reorderChapters(storagePath, input)
+    }
+  )
 
   ipcMain.handle('chapters:get', async (_event, input) => {
     const storagePath = await requireStoragePath()

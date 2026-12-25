@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
 import { APP_NAME } from '@shared/app-metadata'
 import { AppShell } from './components/layout/AppShell'
@@ -20,10 +20,14 @@ function App(): JSX.Element {
   const toggleBiblePanel = useAppStore((state) => state.toggleBiblePanel)
   const toggleFocusMode = useAppStore((state) => state.toggleFocusMode)
   const setCenterView = useAppStore((state) => state.setCenterView)
+  const setSearchModalOpen = useAppStore((state) => state.setSearchModalOpen)
+  const setExportModalOpen = useAppStore((state) => state.setExportModalOpen)
   const openAdjacentChapter = useAppStore((state) => state.openAdjacentChapter)
   const dismissError = useAppStore((state) => state.dismissError)
   const dismissSaveWarning = useAppStore((state) => state.dismissSaveWarning)
   const dismissWorkspaceWarnings = useAppStore((state) => state.dismissWorkspaceWarnings)
+
+  const lastCommandRef = useRef<{ name: string; at: number }>({ name: '', at: 0 })
 
   useEffect(() => {
     void bootstrapApp()
@@ -37,7 +41,6 @@ function App(): JSX.Element {
       }
 
       if (state.chapterConflict) {
-        // Never drop post-conflict edits on close: capture them into local version history.
         await window.api.chapters.history
           .createSnapshot({
             seriesId: state.currentChapter.seriesId,
@@ -118,64 +121,83 @@ function App(): JSX.Element {
   }, [settings?.autoSaveIntervalMs, setupCompleted, workspaceMissing])
 
   useEffect(() => {
+    // Deduplicate when both Electron menu accelerator and DOM keydown fire within 150ms.
+    const runDeduped = (name: string, fn: () => void): void => {
+      const now = Date.now()
+      if (lastCommandRef.current.name === name && now - lastCommandRef.current.at < 150) {
+        return
+      }
+      lastCommandRef.current = { name, at: now }
+      fn()
+    }
+
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        const state = useAppStore.getState()
+        const hasOpenModal =
+          state.searchModalOpen ||
+          state.exportModalOpen ||
+          state.bibleFormOpen ||
+          Boolean(state.bibleDetailEntry)
+        if (!hasOpenModal && state.settings?.focusModeEnabled) {
+          event.preventDefault()
+          void toggleFocusMode()
+        }
+        return
+      }
+
       const modifier = event.metaKey || event.ctrlKey
       if (!modifier) {
         return
       }
 
-      if (event.key.toLowerCase() === 's') {
-        event.preventDefault()
-        void saveCurrentChapter()
-      }
+      const key = event.key.toLowerCase()
 
-      if (event.key.toLowerCase() === 'n') {
+      if (key === 's') {
         event.preventDefault()
-        void createChapter('New Chapter')
-      }
-
-      if (event.key.toLowerCase() === 'b') {
+        runDeduped('save', () => void saveCurrentChapter())
+      } else if (key === 'n' && !event.shiftKey) {
         event.preventDefault()
-        void toggleBiblePanel()
-      }
-
-      if (event.key.toLowerCase() === 'd') {
+        runDeduped('new-chapter', () => void createChapter('New Chapter'))
+      } else if (key === 'b' && event.shiftKey) {
+        // Leave Cmd/Ctrl+B alone so TipTap Bold formatting works natively in the editor.
         event.preventDefault()
-        setCenterView({ type: 'dashboard' })
-      }
-
-      if (event.key.toLowerCase() === 'f' && event.shiftKey) {
+        runDeduped('toggle-bible', () => void toggleBiblePanel())
+      } else if (key === 'd' && event.shiftKey) {
         event.preventDefault()
-        void toggleFocusMode()
-      }
-
-      if (event.key === '[') {
+        runDeduped('dashboard', () => setCenterView({ type: 'dashboard' }))
+      } else if (key === 'f' && event.shiftKey) {
         event.preventDefault()
-        void openAdjacentChapter('prev')
-      }
-
-      if (event.key === ']') {
+        runDeduped('search-book', () => setSearchModalOpen(true))
+      } else if (key === 'm' && event.shiftKey) {
         event.preventDefault()
-        void openAdjacentChapter('next')
+        runDeduped('focus-mode', () => void toggleFocusMode())
+      } else if (key === 'e' && event.shiftKey) {
+        event.preventDefault()
+        runDeduped('export-book', () => setExportModalOpen(true))
+      } else if (event.key === '[') {
+        event.preventDefault()
+        runDeduped('prev-chapter', () => void openAdjacentChapter('prev'))
+      } else if (event.key === ']') {
+        event.preventDefault()
+        runDeduped('next-chapter', () => void openAdjacentChapter('next'))
       }
     }
 
     window.addEventListener('keydown', onKeyDown)
     const unsubscribe = window.menuEvents?.onCommand((command) => {
       if (command === 'save') {
-        void saveCurrentChapter()
-      }
-
-      if (command === 'dashboard') {
-        setCenterView({ type: 'dashboard' })
-      }
-
-      if (command === 'toggle-bible') {
-        void toggleBiblePanel()
-      }
-
-      if (command === 'focus-mode') {
-        void toggleFocusMode()
+        runDeduped('save', () => void saveCurrentChapter())
+      } else if (command === 'dashboard') {
+        runDeduped('dashboard', () => setCenterView({ type: 'dashboard' }))
+      } else if (command === 'toggle-bible') {
+        runDeduped('toggle-bible', () => void toggleBiblePanel())
+      } else if (command === 'focus-mode') {
+        runDeduped('focus-mode', () => void toggleFocusMode())
+      } else if (command === 'search-book') {
+        runDeduped('search-book', () => setSearchModalOpen(true))
+      } else if (command === 'export-book') {
+        runDeduped('export-book', () => setExportModalOpen(true))
       }
     })
 
@@ -188,6 +210,8 @@ function App(): JSX.Element {
     openAdjacentChapter,
     saveCurrentChapter,
     setCenterView,
+    setExportModalOpen,
+    setSearchModalOpen,
     toggleBiblePanel,
     toggleFocusMode
   ])
