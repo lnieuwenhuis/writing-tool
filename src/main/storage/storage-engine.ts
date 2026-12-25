@@ -1,5 +1,43 @@
-import { promises as fs } from 'fs'
-import { dirname, join } from 'path'
+import { randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import type { WorkspaceHealthIssue } from '@shared/types'
+
+const activeLocks = new Map<string, Promise<void>>()
+const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
+const quarantinedFileFingerprints = new Map<string, string>()
+
+export function withFileLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const normalizedKey = resolve(key)
+  const previous = activeLocks.get(normalizedKey) ?? Promise.resolve()
+  const next = previous.then(fn)
+  // Attach a rejection sink so internal queue bookkeeping never emits an unhandledRejection.
+  const tracked = next
+    .then(
+      () => undefined,
+      () => undefined
+    )
+    .finally(() => {
+      if (activeLocks.get(normalizedKey) === tracked) {
+        activeLocks.delete(normalizedKey)
+      }
+    })
+  activeLocks.set(normalizedKey, tracked)
+  return next
+}
+
+export function getRecordedHealthIssues(): WorkspaceHealthIssue[] {
+  return Array.from(recordedHealthIssues.values())
+}
+
+export function clearRecordedHealthIssues(): void {
+  recordedHealthIssues.clear()
+}
+
+export function recordHealthIssue(issue: WorkspaceHealthIssue): void {
+  const key = `${issue.kind}:${issue.path ?? issue.message}`
+  recordedHealthIssues.set(key, issue)
+}
 
 export async function ensureDir(dirPath: string): Promise<void> {
   await fs.mkdir(dirPath, { recursive: true })
@@ -14,12 +52,96 @@ export async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
+export async function directoryExists(dirPath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(dirPath)
+    return stat.isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export async function quarantineCorruptFile(
+  filePath: string,
+  cause: unknown
+): Promise<string | undefined> {
+  const resolvedPath = resolve(filePath)
+  let fingerprint: string | undefined
+  try {
+    const stat = await fs.stat(resolvedPath)
+    fingerprint = `${stat.mtimeMs}:${stat.size}`
+    if (quarantinedFileFingerprints.get(resolvedPath) === fingerprint) {
+      return undefined
+    }
+  } catch {
+    // Proceed even if stat fails.
+  }
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const backupPath = `${filePath}.corrupt.${timestamp}.bak`
+  try {
+    // Move the corrupt file out of the .json path so repeated scans never re-quarantine it.
+    await fs.rename(filePath, backupPath)
+    if (fingerprint) {
+      quarantinedFileFingerprints.set(resolvedPath, fingerprint)
+    }
+    recordHealthIssue({
+      kind: 'corrupt-file',
+      path: filePath,
+      backupPath,
+      message: `Corrupt JSON detected in ${filePath}. It was moved to ${backupPath}. (${
+        cause instanceof Error ? cause.message : String(cause)
+      })`
+    })
+    return backupPath
+  } catch {
+    try {
+      await fs.copyFile(filePath, backupPath)
+      if (fingerprint) {
+        quarantinedFileFingerprints.set(resolvedPath, fingerprint)
+      }
+      recordHealthIssue({
+        kind: 'corrupt-file',
+        path: filePath,
+        backupPath,
+        message: `Corrupt JSON detected in ${filePath}. A backup was preserved at ${backupPath}. (${
+          cause instanceof Error ? cause.message : String(cause)
+        })`
+      })
+      return backupPath
+    } catch {
+      recordHealthIssue({
+        kind: 'corrupt-file',
+        path: filePath,
+        message: `Corrupt JSON detected in ${filePath}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`
+      })
+      return undefined
+    }
+  }
+}
+
+export async function readExternalJson<T>(filePath: string): Promise<T> {
+  const content = await fs.readFile(filePath, 'utf-8')
+  return JSON.parse(content) as T
+}
+
 export async function readJson<T>(filePath: string, fallback?: T): Promise<T> {
   try {
     const content = await fs.readFile(filePath, 'utf-8')
-    return JSON.parse(content) as T
+    try {
+      return JSON.parse(content) as T
+    } catch (parseError) {
+      await quarantineCorruptFile(filePath, parseError)
+      if (fallback !== undefined) {
+        return fallback
+      }
+      throw parseError
+    }
   } catch (error) {
-    if (fallback !== undefined) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' && fallback !== undefined) {
       return fallback
     }
 
@@ -28,18 +150,69 @@ export async function readJson<T>(filePath: string, fallback?: T): Promise<T> {
 }
 
 export async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  const tempPath = `${filePath}.${Date.now()}.tmp`
-  await ensureDir(dirname(filePath))
-  await fs.writeFile(tempPath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
-  await fs.rename(tempPath, filePath)
+  const parentDir = dirname(filePath)
+  await ensureDir(parentDir)
+
+  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  const payload = `${JSON.stringify(value, null, 2)}\n`
+
+  let handle: fs.FileHandle | undefined
+  try {
+    handle = await fs.open(tempPath, 'wx', 0o600)
+    await handle.writeFile(payload, 'utf-8')
+    await handle.sync()
+    await handle.close()
+    handle = undefined
+
+    await renameWithRetry(tempPath, filePath)
+    await syncDirectoryBestEffort(parentDir)
+  } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => undefined)
+    }
+    await fs.unlink(tempPath).catch(() => undefined)
+    throw error
+  }
+}
+
+async function renameWithRetry(fromPath: string, toPath: string): Promise<void> {
+  try {
+    await fs.rename(fromPath, toPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
+      await fs.rename(fromPath, toPath)
+      return
+    }
+    throw error
+  }
+}
+
+async function syncDirectoryBestEffort(dirPath: string): Promise<void> {
+  let dirHandle: fs.FileHandle | undefined
+  try {
+    dirHandle = await fs.open(dirPath, 'r')
+    await dirHandle.sync()
+  } catch {
+    // Directory fsync is unsupported on some platforms/filesystems (e.g. Windows, network mounts).
+  } finally {
+    if (dirHandle) {
+      await dirHandle.close().catch(() => undefined)
+    }
+  }
 }
 
 export async function removeFile(filePath: string): Promise<void> {
-  if (!(await fileExists(filePath))) {
-    return
+  try {
+    await fs.unlink(filePath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      return
+    }
+    throw error
   }
-
-  await fs.unlink(filePath)
 }
 
 export async function listDirectoryEntries(dirPath: string): Promise<string[]> {
@@ -52,7 +225,9 @@ export async function listDirectoryEntries(dirPath: string): Promise<string[]> {
 
 export async function listJsonFiles(dirPath: string): Promise<string[]> {
   const entries = await listDirectoryEntries(dirPath)
-  return entries.filter((entry) => entry.endsWith('.json')).map((entry) => join(dirPath, entry))
+  return entries
+    .filter((entry) => entry.endsWith('.json') && !entry.endsWith('.tmp'))
+    .map((entry) => join(dirPath, entry))
 }
 
 export async function listSubdirectories(dirPath: string): Promise<string[]> {

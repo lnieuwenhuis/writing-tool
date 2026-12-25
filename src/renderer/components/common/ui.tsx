@@ -1,4 +1,4 @@
-import type { PropsWithChildren, ReactNode } from 'react'
+import { useEffect, type PropsWithChildren, type ReactNode } from 'react'
 import { cn } from '@renderer/lib/cn'
 
 export function Button({
@@ -117,30 +117,61 @@ export function Modal({
   title,
   description,
   children,
-  onClose
+  onClose,
+  maxWidthClass = 'max-w-2xl'
 }: PropsWithChildren<{
   open: boolean
   title: string
   description?: string
   onClose: () => void
+  maxWidthClass?: string
 }>): JSX.Element | null {
+  useEffect(() => {
+    if (!open) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
   if (!open) {
     return null
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 px-4 py-8">
-      <div className="w-full max-w-2xl rounded-3xl border border-border bg-panel p-6 shadow-panel">
-        <div className="flex items-start justify-between gap-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 px-4 py-8"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose()
+        }
+      }}
+    >
+      <div
+        className={cn(
+          'flex max-h-[90vh] w-full flex-col rounded-3xl border border-border bg-panel p-6 shadow-panel',
+          maxWidthClass
+        )}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-semibold text-text">{title}</h2>
             {description ? <p className="mt-1 text-sm text-textMuted">{description}</p> : null}
           </div>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" type="button" onClick={onClose}>
             Close
           </Button>
         </div>
-        <div className="mt-5">{children}</div>
+        <div className="mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
       </div>
     </div>
   )

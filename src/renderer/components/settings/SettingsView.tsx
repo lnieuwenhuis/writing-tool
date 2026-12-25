@@ -62,6 +62,9 @@ export function SettingsView(): JSX.Element {
       setGoogleFeedback(
         `Connected${connectedSettings.googleAuth?.email ? ` as ${connectedSettings.googleAuth.email}` : ''}. Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
       )
+      if (summary.warnings && summary.warnings.length > 0) {
+        setGoogleError(summary.warnings.join(' | '))
+      }
     } catch (error) {
       setGoogleError(error instanceof Error ? error.message : 'Google connection failed')
     } finally {
@@ -87,6 +90,9 @@ export function SettingsView(): JSX.Element {
       setGoogleFeedback(
         `Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
       )
+      if (summary.warnings && summary.warnings.length > 0) {
+        setGoogleError(summary.warnings.join(' | '))
+      }
     } catch (error) {
       setGoogleError(error instanceof Error ? error.message : 'Google sync failed')
     } finally {

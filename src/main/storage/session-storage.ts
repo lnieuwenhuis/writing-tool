@@ -1,9 +1,19 @@
+import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { SessionEntry, WordCountSession } from '@shared/types'
-import { ensureDir, listJsonFiles, readJson, writeJsonAtomic } from './storage-engine'
+import {
+  ensureDir,
+  listJsonFiles,
+  readJson,
+  withFileLock,
+  writeJsonAtomic
+} from './storage-engine'
 import { getSessionsDir } from './path-utils'
 
-export async function listRecentSessions(storagePath: string, limit = 7): Promise<WordCountSession[]> {
+export async function listRecentSessions(
+  storagePath: string,
+  limit = 7
+): Promise<WordCountSession[]> {
   const sessionFiles = await listJsonFiles(getSessionsDir(storagePath))
   const sessions = await Promise.all(
     sessionFiles.map(async (sessionFile) => {
@@ -30,26 +40,29 @@ export async function recordWordsWritten(
   }
 
   const date = formatLocalDate(new Date())
-  const filePath = `${getSessionsDir(storagePath)}/${date}.json`
-  const existing = await readJson<WordCountSession>(filePath, {
-    date,
-    wordsWritten: 0,
-    sessionsLog: []
-  })
-  const nextEntry: SessionEntry = {
-    ...entry,
-    id: nanoid(12),
-    timestamp: entry.timestamp ?? new Date().toISOString()
-  }
-  const nextSession: WordCountSession = {
-    ...existing,
-    wordsWritten: existing.wordsWritten + entry.wordsAdded,
-    sessionsLog: [...existing.sessionsLog, nextEntry]
-  }
+  const filePath = join(getSessionsDir(storagePath), `${date}.json`)
 
-  await ensureDir(getSessionsDir(storagePath))
-  await writeJsonAtomic(filePath, nextSession)
-  return nextSession
+  return withFileLock(filePath, async () => {
+    const existing = await readJson<WordCountSession>(filePath, {
+      date,
+      wordsWritten: 0,
+      sessionsLog: []
+    })
+    const nextEntry: SessionEntry = {
+      ...entry,
+      id: nanoid(12),
+      timestamp: entry.timestamp ?? new Date().toISOString()
+    }
+    const nextSession: WordCountSession = {
+      ...existing,
+      wordsWritten: existing.wordsWritten + entry.wordsAdded,
+      sessionsLog: [...existing.sessionsLog, nextEntry]
+    }
+
+    await ensureDir(getSessionsDir(storagePath))
+    await writeJsonAtomic(filePath, nextSession)
+    return nextSession
+  })
 }
 
 function formatLocalDate(date: Date): string {

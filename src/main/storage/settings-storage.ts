@@ -1,9 +1,23 @@
 import { app } from 'electron'
-import { basename, join } from 'path'
+import { basename, join } from 'node:path'
 import { BASE_APP_SETTINGS } from '@shared/types'
-import type { AppSettings, DriveDetectionResult, LocalBootstrapState, SetupStorageInput } from '@shared/types'
+import type {
+  AppSettings,
+  BootstrapPayload,
+  DriveDetectionResult,
+  LocalBootstrapState,
+  SetupStorageInput
+} from '@shared/types'
 import { detectGoogleDrive, getDetectedStoragePath } from './drive-detector'
-import { ensureDir, fileExists, readJson, writeJsonAtomic } from './storage-engine'
+import {
+  clearRecordedHealthIssues,
+  directoryExists,
+  ensureDir,
+  fileExists,
+  readJson,
+  withFileLock,
+  writeJsonAtomic
+} from './storage-engine'
 import { getSeriesRoot, getSessionsDir, getSettingsPath } from './path-utils'
 
 const BOOTSTRAP_FILE_NAME = 'bootstrap.json'
@@ -19,8 +33,23 @@ export async function readBootstrapState(): Promise<LocalBootstrapState> {
 
 export async function writeBootstrapState(state: LocalBootstrapState): Promise<void> {
   const bootstrapPath = getBootstrapFilePath()
-  await ensureDir(app.getPath('userData'))
-  await writeJsonAtomic(bootstrapPath, state)
+  await withFileLock(bootstrapPath, async () => {
+    await ensureDir(app.getPath('userData'))
+    await writeJsonAtomic(bootstrapPath, state)
+  })
+}
+
+export async function updateBootstrapState(
+  updater: (current: LocalBootstrapState) => LocalBootstrapState
+): Promise<LocalBootstrapState> {
+  const bootstrapPath = getBootstrapFilePath()
+  return withFileLock(bootstrapPath, async () => {
+    const current = await readJson<LocalBootstrapState>(bootstrapPath, {})
+    const next = updater(current)
+    await ensureDir(app.getPath('userData'))
+    await writeJsonAtomic(bootstrapPath, next)
+    return next
+  })
 }
 
 export async function resolveStoragePath(
@@ -44,8 +73,19 @@ export async function loadSettings(storagePath: string): Promise<AppSettings | u
     return undefined
   }
 
-  const settings = await readJson<AppSettings>(settingsPath)
-  return normalizeSettings(settingsPath, settings)
+  try {
+    const settings = await readJson<AppSettings>(settingsPath)
+    return normalizeSettings(storagePath, settings)
+  } catch (error) {
+    // Only replace settings with defaults on genuine JSON corruption (already quarantined by readJson).
+    // Rethrow transient I/O/lock errors so valid settings are never overwritten.
+    if (error instanceof SyntaxError) {
+      const recovered = createDefaultSettings(storagePath)
+      await saveSettings(recovered)
+      return recovered
+    }
+    throw error
+  }
 }
 
 export function createDefaultSettings(storagePath: string): AppSettings {
@@ -57,9 +97,12 @@ export function createDefaultSettings(storagePath: string): AppSettings {
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-  const normalized = normalizeSettings(getSettingsPath(settings.storagePath), settings)
-  await writeJsonAtomic(getSettingsPath(settings.storagePath), normalized)
-  return normalized
+  const settingsPath = getSettingsPath(settings.storagePath)
+  return withFileLock(settingsPath, async () => {
+    const normalized = normalizeSettings(settings.storagePath, settings)
+    await writeJsonAtomic(settingsPath, normalized)
+    return normalized
+  })
 }
 
 export async function initializeStorage(input: SetupStorageInput): Promise<AppSettings> {
@@ -77,27 +120,45 @@ export async function initializeStorage(input: SetupStorageInput): Promise<AppSe
 
   await saveSettings(nextSettings)
 
-  const bootstrap = await readBootstrapState()
-  await writeBootstrapState({
+  await updateBootstrapState((bootstrap) => ({
     ...bootstrap,
     storagePathOverride: normalizedStoragePath,
     manualStoragePath: input.manualStoragePath ?? false,
     hasCompletedSetup: true
-  })
+  }))
 
   return nextSettings
 }
 
-export async function loadBootstrapContext(): Promise<{
-  bootstrap: LocalBootstrapState
-  driveDetection: DriveDetectionResult
-  settings?: AppSettings
-  setupCompleted: boolean
-}> {
+export async function relocateWorkspace(input: SetupStorageInput): Promise<AppSettings> {
+  const resolved = await normalizeExistingStoragePath(input.storagePath)
+  if (!(await directoryExists(resolved))) {
+    throw new Error(`Selected folder does not exist: ${resolved}`)
+  }
+
+  if (!(await looksLikeWorkspaceRoot(resolved))) {
+    throw new Error(
+      `No WritingTool workspace was found in "${resolved}". Pick the moved WritingTool folder (or its parent), or run Full Setup to create a new workspace.`
+    )
+  }
+
+  clearRecordedHealthIssues()
+  return initializeStorage({
+    storagePath: resolved,
+    manualStoragePath: input.manualStoragePath ?? true
+  })
+}
+
+export async function loadBootstrapContext(): Promise<BootstrapPayload> {
   const bootstrap = await readBootstrapState()
   const driveDetection = await detectGoogleDrive()
   const storagePath = await resolveStoragePath(bootstrap, driveDetection)
-  if (storagePath && bootstrap.storagePathOverride && storagePath !== bootstrap.storagePathOverride) {
+
+  if (
+    storagePath &&
+    bootstrap.storagePathOverride &&
+    storagePath !== bootstrap.storagePathOverride
+  ) {
     const legacySettings = await loadSettings(bootstrap.storagePathOverride)
     const normalizedSettings = await loadSettings(storagePath)
 
@@ -110,31 +171,48 @@ export async function loadBootstrapContext(): Promise<{
       })
     }
 
-    await writeBootstrapState({
-      ...bootstrap,
+    await updateBootstrapState((current) => ({
+      ...current,
       storagePathOverride: storagePath
-    })
+    }))
   }
-  const settings = storagePath ? await loadSettings(storagePath) : undefined
-  const setupCompleted = Boolean(settings?.hasCompletedSetup || bootstrap.hasCompletedSetup)
+
+  const folderPresent = storagePath ? await directoryExists(storagePath) : false
+  const settings = storagePath && folderPresent ? await loadSettings(storagePath) : undefined
+
+  // Only treat the workspace as missing when setup was previously completed (not explicitly reset via Run Full Setup).
+  const expectedConfiguredWorkspace =
+    bootstrap.hasCompletedSetup === true ||
+    (bootstrap.hasCompletedSetup === undefined && Boolean(bootstrap.storagePathOverride))
+  const workspaceMissing = Boolean(expectedConfiguredWorkspace && (!folderPresent || !settings))
+  const setupCompleted = Boolean(
+    bootstrap.hasCompletedSetup !== false &&
+      (settings?.hasCompletedSetup || bootstrap.hasCompletedSetup)
+  )
 
   return {
     bootstrap,
     driveDetection,
     settings,
-    setupCompleted
+    setupCompleted,
+    workspaceMissing,
+    missingStoragePath: workspaceMissing ? storagePath ?? bootstrap.storagePathOverride : undefined
   }
 }
 
 export async function markSetupIncomplete(): Promise<void> {
-  const bootstrap = await readBootstrapState()
-  await writeBootstrapState({
-    ...bootstrap,
-    hasCompletedSetup: false
-  })
+  const existingBootstrap = await readBootstrapState()
+  const existingPath = existingBootstrap.storagePathOverride
+  const existingPathPresent = existingPath ? await directoryExists(existingPath) : false
 
-  const storagePath = bootstrap.storagePathOverride
-  if (!storagePath) {
+  const updatedBootstrap = await updateBootstrapState((bootstrap) => ({
+    ...bootstrap,
+    hasCompletedSetup: false,
+    storagePathOverride: existingPathPresent ? bootstrap.storagePathOverride : undefined
+  }))
+
+  const storagePath = updatedBootstrap.storagePathOverride
+  if (!storagePath || !(await directoryExists(storagePath))) {
     return
   }
 
@@ -149,11 +227,12 @@ export async function markSetupIncomplete(): Promise<void> {
   })
 }
 
-function normalizeSettings(_settingsPath: string, settings: AppSettings): AppSettings {
+function normalizeSettings(resolvedStoragePath: string, settings: AppSettings): AppSettings {
   return {
     ...BASE_APP_SETTINGS,
     ...settings,
-    storagePath: settings.storagePath,
+    // Always keep storagePath aligned with the actual directory it was loaded from (handles moved folders cleanly).
+    storagePath: resolvedStoragePath,
     googleAuth: {
       connected: settings.googleAuth?.connected ?? false,
       email: settings.googleAuth?.email,

@@ -1,8 +1,25 @@
 import type { IpcMain } from 'electron'
-import type { AppSettings, BibleEntry, Chapter } from '@shared/types'
+import type {
+  AppSettings,
+  BibleEntry,
+  Chapter,
+  ChapterSaveInput,
+  ChapterSaveResult,
+  SetupStorageInput
+} from '@shared/types'
 import { createBook, updateBook } from '../storage/book-storage'
 import { listBibleEntries, saveBibleEntry, deleteBibleEntry } from '../storage/bible-storage'
-import { createChapter, getChapter, updateChapter } from '../storage/chapter-storage'
+import {
+  createChapter,
+  getChapter,
+  restoreChapterFromSnapshot,
+  saveChapterWithConflictCheck
+} from '../storage/chapter-storage'
+import {
+  createChapterSnapshot,
+  getChapterSnapshot,
+  listChapterSnapshots
+} from '../storage/version-history'
 import { connectGoogleAccount } from '../google/oauth'
 import { syncImportedGoogleDocs } from '../google/import-sync'
 import { exportChapterToSourceGoogleDoc } from '../google/chapter-export'
@@ -13,11 +30,13 @@ import {
   loadBootstrapContext,
   loadSettings,
   readBootstrapState,
+  relocateWorkspace,
   resolveStoragePath,
   saveSettings,
-  writeBootstrapState
+  updateBootstrapState
 } from '../storage/settings-storage'
 import { detectGoogleDrive } from '../storage/drive-detector'
+import { clearRecordedHealthIssues } from '../storage/storage-engine'
 import { loadWorkspaceSnapshot } from '../storage/workspace-storage'
 
 export function registerFileHandlers(ipcMain: IpcMain): void {
@@ -37,20 +56,29 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     return loadWorkspaceSnapshot(storagePath, driveDetection)
   })
 
-  ipcMain.handle('workspace:initialize', async (_event, input) => {
+  ipcMain.handle('workspace:initialize', async (_event, input: SetupStorageInput) => {
     const settings = await initializeStorage(input)
     const driveDetection = await detectGoogleDrive()
-    return loadWorkspaceSnapshot(settings.storagePath, driveDetection)
+    return loadWorkspaceSnapshot(settings.storagePath, driveDetection, { seedFolders: true })
+  })
+
+  ipcMain.handle('workspace:relocate', async (_event, input: SetupStorageInput) => {
+    const settings = await relocateWorkspace(input)
+    const driveDetection = await detectGoogleDrive()
+    return loadWorkspaceSnapshot(settings.storagePath, driveDetection, { seedFolders: true })
+  })
+
+  ipcMain.handle('workspace:dismiss-warnings', async () => {
+    clearRecordedHealthIssues()
   })
 
   ipcMain.handle('workspace:update-settings', async (_event, settings: AppSettings) => {
     const saved = await saveSettings(settings)
-    const bootstrap = await readBootstrapState()
-    await writeBootstrapState({
+    await updateBootstrapState((bootstrap) => ({
       ...bootstrap,
-      storagePathOverride: settings.storagePath,
-      hasCompletedSetup: settings.hasCompletedSetup
-    })
+      storagePathOverride: saved.storagePath,
+      hasCompletedSetup: saved.hasCompletedSetup
+    }))
     return saved
   })
 
@@ -84,23 +112,64 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     return getChapter(storagePath, input.seriesId, input.bookId, input.chapterId)
   })
 
-  ipcMain.handle('chapters:update', async (_event, chapter: Chapter) => {
+  ipcMain.handle('chapters:save', async (_event, input: ChapterSaveInput): Promise<ChapterSaveResult> => {
     const storagePath = await requireStoragePath()
-    const existing = await getChapter(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
-    const settings = await loadSettings(storagePath)
-    const saved = await updateChapter(storagePath, chapter)
-    const nextWordCount = chapter.wordCount
-    const delta = Math.max(0, nextWordCount - existing.wordCount)
+    const { saveResult, savedChapter, previousWordCount } = await saveChapterWithConflictCheck(
+      storagePath,
+      input
+    )
 
+    if (!saveResult.ok || !savedChapter) {
+      return saveResult
+    }
+
+    const delta = Math.max(0, savedChapter.wordCount - previousWordCount)
     await recordWordsWritten(storagePath, {
-      chapterId: chapter.id,
-      bookId: chapter.bookId,
-      seriesId: chapter.seriesId,
+      chapterId: savedChapter.id,
+      bookId: savedChapter.bookId,
+      seriesId: savedChapter.seriesId,
       wordsAdded: delta
     })
 
+    const settings = await loadSettings(storagePath)
     if (settings) {
-      const savedChapter = await getChapter(storagePath, chapter.seriesId, chapter.bookId, chapter.id)
+      try {
+        await exportChapterToSourceGoogleDoc(savedChapter, settings)
+      } catch (error) {
+        console.error('Failed to export chapter to Google Doc', error)
+        return {
+          ...saveResult,
+          warning: `Saved locally, but Google Docs export failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        }
+      }
+    }
+
+    return saveResult
+  })
+
+  ipcMain.handle('chapters:update', async (_event, chapter: Chapter) => {
+    const storagePath = await requireStoragePath()
+    const { saveResult, savedChapter, previousWordCount } = await saveChapterWithConflictCheck(
+      storagePath,
+      { chapter, force: true }
+    )
+
+    if (!saveResult.ok || !savedChapter) {
+      throw new Error(saveResult.ok ? 'Failed to save chapter' : saveResult.conflict.message)
+    }
+
+    const delta = Math.max(0, savedChapter.wordCount - previousWordCount)
+    await recordWordsWritten(storagePath, {
+      chapterId: savedChapter.id,
+      bookId: savedChapter.bookId,
+      seriesId: savedChapter.seriesId,
+      wordsAdded: delta
+    })
+
+    const settings = await loadSettings(storagePath)
+    if (settings) {
       try {
         await exportChapterToSourceGoogleDoc(savedChapter, settings)
       } catch (error) {
@@ -108,8 +177,70 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
       }
     }
 
-    return saved
+    return saveResult.summary
   })
+
+  ipcMain.handle('chapters:history:list', async (_event, input: { chapterId: string }) => {
+    const storagePath = await requireStoragePath()
+    return listChapterSnapshots(storagePath, input.chapterId)
+  })
+
+  ipcMain.handle(
+    'chapters:history:get',
+    async (_event, input: { chapterId: string; snapshotId: string }) => {
+      const storagePath = await requireStoragePath()
+      return getChapterSnapshot(storagePath, input.chapterId, input.snapshotId)
+    }
+  )
+
+  ipcMain.handle(
+    'chapters:history:create-snapshot',
+    async (
+      _event,
+      input: {
+        seriesId: string
+        bookId: string
+        chapterId: string
+        label?: string
+        chapter?: Chapter
+        reason?: 'manual' | 'conflict-local'
+      }
+    ) => {
+      const storagePath = await requireStoragePath()
+      const chapter =
+        input.chapter ??
+        (await getChapter(storagePath, input.seriesId, input.bookId, input.chapterId))
+      const snapshot = await createChapterSnapshot(
+        storagePath,
+        chapter,
+        input.reason ?? 'manual',
+        {
+          label: input.label
+        }
+      )
+      if (!snapshot) {
+        throw new Error('Failed to create chapter checkpoint')
+      }
+      return snapshot
+    }
+  )
+
+  ipcMain.handle(
+    'chapters:history:restore',
+    async (
+      _event,
+      input: {
+        seriesId: string
+        bookId: string
+        chapterId: string
+        snapshotId: string
+        unsavedCurrentChapter?: Chapter
+      }
+    ) => {
+      const storagePath = await requireStoragePath()
+      return restoreChapterFromSnapshot(storagePath, input)
+    }
+  )
 
   ipcMain.handle('bible:list', async (_event, input) => {
     const storagePath = await requireStoragePath()
@@ -143,19 +274,22 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
     }
   })
 
-  ipcMain.handle('google:connect', async (_event, input: { clientId: string; clientSecret?: string }) => {
-    const storagePath = await requireStoragePath()
-    const settings = await loadSettings(storagePath)
-    if (!settings) {
-      throw new Error('Settings not found')
-    }
+  ipcMain.handle(
+    'google:connect',
+    async (_event, input: { clientId: string; clientSecret?: string }) => {
+      const storagePath = await requireStoragePath()
+      const settings = await loadSettings(storagePath)
+      if (!settings) {
+        throw new Error('Settings not found')
+      }
 
-    const googleAuth = await connectGoogleAccount(input)
-    return saveSettings({
-      ...settings,
-      googleAuth
-    })
-  })
+      const googleAuth = await connectGoogleAccount(input)
+      return saveSettings({
+        ...settings,
+        googleAuth
+      })
+    }
+  )
 
   ipcMain.handle('google:sync-imports', async () => {
     const storagePath = await requireStoragePath()

@@ -8,5 +8,8 @@ declare global {
     menuEvents: {
       onCommand: (callback: (command: string) => void) => () => void
     }
+    lifecycleEvents: {
+      onFlushBeforeClose: (callback: () => Promise<void> | void) => () => void
+    }
   }
 }

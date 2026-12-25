@@ -1,7 +1,21 @@
+import { basename } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { BibleEntry, BibleScope } from '@shared/types'
-import { ensureDir, listDirectoryEntries, listJsonFiles, readJson, removeFile, writeJsonAtomic } from './storage-engine'
-import { getBibleEntryPath, getBookBibleDir, getSeriesBibleDir } from './path-utils'
+import {
+  ensureDir,
+  listJsonFiles,
+  listSubdirectories,
+  readJson,
+  removeFile,
+  withFileLock,
+  writeJsonAtomic
+} from './storage-engine'
+import {
+  getBibleEntryPath,
+  getBookBibleDir,
+  getSeriesBibleCategoryDir,
+  getSeriesBibleDir
+} from './path-utils'
 
 export async function listBibleEntries(input: {
   storagePath: string
@@ -30,31 +44,50 @@ export async function listBibleEntries(input: {
 }
 
 export async function saveBibleEntry(storagePath: string, entry: BibleEntry): Promise<BibleEntry> {
-  const existingPath = await findBibleEntryPath(storagePath, entry.scope, entry.seriesId, entry.bookId, entry.id)
-  const nextEntry: BibleEntry = {
-    ...entry,
-    id: entry.id || nanoid(12),
-    tags: entry.tags ?? [],
-    fields: entry.fields ?? [],
-    createdAt: entry.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  }
-  const nextPath = getBibleEntryPath(
-    storagePath,
-    nextEntry.scope,
-    nextEntry.seriesId,
-    nextEntry.bookId,
-    nextEntry.categoryId,
-    nextEntry.id
-  )
+  const lockKey =
+    entry.scope === 'series'
+      ? getSeriesBibleDir(storagePath, entry.seriesId)
+      : getBookBibleDir(storagePath, entry.seriesId, entry.bookId!)
 
-  if (existingPath && existingPath !== nextPath) {
-    await removeFile(existingPath)
-  }
+  return withFileLock(lockKey, async () => {
+    const incomingId = entry.id?.trim() ?? ''
+    const existingPath = incomingId
+      ? await findBibleEntryPath(storagePath, entry.scope, entry.seriesId, entry.bookId, incomingId)
+      : undefined
+    const nextId = incomingId || nanoid(12)
+    const now = new Date().toISOString()
 
-  await ensureDir(nextEntry.scope === 'series' ? `${getSeriesBibleDir(storagePath, nextEntry.seriesId)}/${nextEntry.categoryId}` : getBookBibleDir(storagePath, nextEntry.seriesId, nextEntry.bookId!))
-  await writeJsonAtomic(nextPath, nextEntry)
-  return nextEntry
+    const nextEntry: BibleEntry = {
+      ...entry,
+      id: nextId,
+      tags: entry.tags ?? [],
+      fields: entry.fields ?? [],
+      createdAt: entry.createdAt || now,
+      updatedAt: now
+    }
+    const nextPath = getBibleEntryPath(
+      storagePath,
+      nextEntry.scope,
+      nextEntry.seriesId,
+      nextEntry.bookId,
+      nextEntry.categoryId,
+      nextEntry.id
+    )
+
+    await ensureDir(
+      nextEntry.scope === 'series'
+        ? getSeriesBibleCategoryDir(storagePath, nextEntry.seriesId, nextEntry.categoryId)
+        : getBookBibleDir(storagePath, nextEntry.seriesId, nextEntry.bookId!)
+    )
+    // Write the new file atomically first so a crash during category move never loses the entry.
+    await writeJsonAtomic(nextPath, nextEntry)
+
+    if (existingPath && existingPath !== nextPath) {
+      await removeFile(existingPath)
+    }
+
+    return nextEntry
+  })
 }
 
 export async function deleteBibleEntry(input: {
@@ -64,16 +97,28 @@ export async function deleteBibleEntry(input: {
   bookId?: string
   entryId: string
 }): Promise<void> {
-  const existingPath = await findBibleEntryPath(
-    input.storagePath,
-    input.scope,
-    input.seriesId,
-    input.bookId,
-    input.entryId
-  )
-  if (existingPath) {
-    await removeFile(existingPath)
+  const entryId = input.entryId?.trim() ?? ''
+  if (!entryId) {
+    return
   }
+
+  const lockKey =
+    input.scope === 'series'
+      ? getSeriesBibleDir(input.storagePath, input.seriesId)
+      : getBookBibleDir(input.storagePath, input.seriesId, input.bookId!)
+
+  await withFileLock(lockKey, async () => {
+    const existingPath = await findBibleEntryPath(
+      input.storagePath,
+      input.scope,
+      input.seriesId,
+      input.bookId,
+      entryId
+    )
+    if (existingPath) {
+      await removeFile(existingPath)
+    }
+  })
 }
 
 async function findBibleEntryPath(
@@ -83,19 +128,33 @@ async function findBibleEntryPath(
   bookId: string | undefined,
   entryId: string
 ): Promise<string | undefined> {
+  const trimmedId = entryId.trim()
+  if (!trimmedId) {
+    return undefined
+  }
+
+  const targetFilename = `${trimmedId}.json`
   const files =
     scope === 'series'
       ? await listSeriesBibleFiles(storagePath, seriesId)
       : await listJsonFiles(getBookBibleDir(storagePath, seriesId, bookId!))
 
-  return files.find((filePath) => filePath.endsWith(`${entryId}.json`))
+  return files.find((filePath) => basename(filePath) === targetFilename)
 }
 
 async function listSeriesBibleFiles(storagePath: string, seriesId: string): Promise<string[]> {
   const bibleDir = getSeriesBibleDir(storagePath, seriesId)
-  const categoryFolders = await listDirectoryEntries(bibleDir)
+  const categoryFolders = await listSubdirectories(bibleDir)
   const files = await Promise.all(
-    categoryFolders.map((categoryFolder) => listJsonFiles(`${bibleDir}/${categoryFolder}`))
+    categoryFolders
+      .filter((folder) => !folder.startsWith('.') && !folder.includes('..'))
+      .map(async (categoryFolder) => {
+        try {
+          return await listJsonFiles(getSeriesBibleCategoryDir(storagePath, seriesId, categoryFolder))
+        } catch {
+          return []
+        }
+      })
   )
   return files.flat()
 }

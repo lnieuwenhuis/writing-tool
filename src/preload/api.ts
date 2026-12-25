@@ -6,6 +6,8 @@ export const api: RendererApi = {
     bootstrap: () => ipcRenderer.invoke('workspace:bootstrap'),
     load: () => ipcRenderer.invoke('workspace:load'),
     initialize: (input) => ipcRenderer.invoke('workspace:initialize', input),
+    relocate: (input) => ipcRenderer.invoke('workspace:relocate', input),
+    dismissWarnings: () => ipcRenderer.invoke('workspace:dismiss-warnings'),
     updateSettings: (settings) => ipcRenderer.invoke('workspace:update-settings', settings),
     pickFolder: (defaultPath) => ipcRenderer.invoke('workspace:pick-folder', defaultPath),
     rerunSetup: () => ipcRenderer.invoke('workspace:rerun-setup'),
@@ -22,7 +24,14 @@ export const api: RendererApi = {
   chapters: {
     create: (input) => ipcRenderer.invoke('chapters:create', input),
     get: (input) => ipcRenderer.invoke('chapters:get', input),
-    update: (chapter) => ipcRenderer.invoke('chapters:update', chapter)
+    update: (chapter) => ipcRenderer.invoke('chapters:update', chapter),
+    save: (input) => ipcRenderer.invoke('chapters:save', input),
+    history: {
+      list: (input) => ipcRenderer.invoke('chapters:history:list', input),
+      get: (input) => ipcRenderer.invoke('chapters:history:get', input),
+      createSnapshot: (input) => ipcRenderer.invoke('chapters:history:create-snapshot', input),
+      restore: (input) => ipcRenderer.invoke('chapters:history:restore', input)
+    }
   },
   bible: {
     list: (input) => ipcRenderer.invoke('bible:list', input),

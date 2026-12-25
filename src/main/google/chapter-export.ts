@@ -5,7 +5,7 @@ import { DriveClient } from './drive-client'
 import { DocsClient } from './docs-client'
 import { tipTapToGoogleDocsHtml } from './docs-converter'
 import { buildConnectedOAuthClient } from './oauth'
-import { readJson } from '../storage/storage-engine'
+import { readExternalJson } from '../storage/storage-engine'
 
 const REQUIRED_EXPORT_SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -90,7 +90,7 @@ async function readGoogleDocPointer(
   docId?: string
 }> {
   try {
-    const pointer = await readJson<{
+    const pointer = await readExternalJson<{
       doc_id?: string
     }>(filePath)
 
