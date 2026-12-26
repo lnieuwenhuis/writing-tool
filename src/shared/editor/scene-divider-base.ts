@@ -9,19 +9,24 @@ export const SceneDividerBase = Node.create({
   addAttributes() {
     return {
       beatId: {
-        default: ''
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-scene-divider-id') ?? ''
       },
       label: {
-        default: ''
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-scene-divider-label') ?? ''
       },
       summary: {
-        default: ''
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-scene-divider-summary') ?? ''
       },
       status: {
-        default: 'todo'
+        default: 'todo',
+        parseHTML: (element) => element.getAttribute('data-scene-divider-status') ?? 'todo'
       },
       completed: {
-        default: false
+        default: false,
+        parseHTML: (element) => element.getAttribute('data-scene-divider-completed') === 'true'
       }
     }
   },

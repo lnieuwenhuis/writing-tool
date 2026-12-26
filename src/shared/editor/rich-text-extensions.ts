@@ -14,35 +14,10 @@ type ConfigurableExtension = {
 }
 
 type ExtendableExtension = {
-  name?: string
   extend: (config: Record<string, unknown>) => unknown
 }
 
-const BaseStarterKit = resolveExtension<ConfigurableExtension & ExtendableExtension>(
-  StarterKitModule,
-  'StarterKit'
-)
-// Preserve TipTap v2's exact orderedList attribute schema (without v3's `type: null`) so legacy chapters round-trip unchanged.
-const StarterKit = BaseStarterKit.extend({
-  addExtensions() {
-    const parentExtensions =
-      typeof this.parent === 'function' ? (this.parent() as ExtendableExtension[]) : []
-    return parentExtensions.map((ext) =>
-      ext?.name === 'orderedList' && typeof ext.extend === 'function'
-        ? ext.extend({
-            addAttributes() {
-              const parentAttributes =
-                typeof this.parent === 'function' ? (this.parent() as Record<string, unknown>) : {}
-              const rest = { ...parentAttributes }
-              delete rest.type
-              return rest
-            }
-          })
-        : ext
-    )
-  }
-}) as ConfigurableExtension
-
+const StarterKit = resolveExtension<ConfigurableExtension>(StarterKitModule, 'StarterKit')
 const Typography = resolveExtension(TypographyModule, 'Typography')
 const Table = extendWithStyleAttribute(
   TableBase as unknown as ConfigurableExtension & ExtendableExtension
