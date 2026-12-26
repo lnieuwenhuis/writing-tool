@@ -86,7 +86,11 @@ export function buildAppMenu(mainWindow: BrowserWindow): Menu {
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
-        { role: 'togglefullscreen' }
+        {
+          label: 'Toggle Full Screen',
+          role: 'togglefullscreen',
+          accelerator: process.platform === 'darwin' ? 'Ctrl+Cmd+F' : 'Alt+F11'
+        }
       ]
     },
     {

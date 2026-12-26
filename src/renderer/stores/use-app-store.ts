@@ -28,6 +28,8 @@ let chapterRestoreSeq = 0
 let loadWorkspaceRequestSeq = 0
 let chapterEditGeneration = 0
 let closeFlushActive = false
+let localFocusModeOverride: boolean | undefined
+let localRightPanelOverride: boolean | undefined
 
 export function getChapterEditGeneration(): number {
   return chapterEditGeneration
@@ -74,6 +76,9 @@ interface AppState {
   bibleDetailEntry?: BibleEntry | null
   searchModalOpen: boolean
   exportModalOpen: boolean
+  leftSidebarOpen: boolean
+  compactBibleDrawerOpen: boolean
+  typewriterScroll: boolean
   pendingInsertText?: { id: number; text: string }
   pendingSearchHighlight?: { chapterId: string; query: string; caseSensitive?: boolean }
   recentSessions: WordCountSession[]
@@ -141,6 +146,9 @@ interface AppState {
   clearPendingInsert: () => void
   clearPendingSearchHighlight: () => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  toggleLeftSidebar: () => void
+  setCompactBibleDrawerOpen: (open: boolean) => void
+  toggleTypewriterScroll: () => void
   toggleBiblePanel: () => Promise<void>
   toggleFocusMode: () => Promise<void>
   rerunSetup: () => Promise<void>
@@ -171,6 +179,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   bibleDetailEntry: null,
   searchModalOpen: false,
   exportModalOpen: false,
+  leftSidebarOpen: true,
+  compactBibleDrawerOpen: false,
+  typewriterScroll: false,
   recentSessions: [],
   saveState: 'idle',
   chapterSnapshots: [],
@@ -302,7 +313,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   completeSetup: async (input) => {
-    set({ bootstrapping: true, error: undefined })
+    set({ error: undefined })
 
     try {
       const snapshot = await window.api.workspace.initialize(input)
@@ -322,8 +333,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (error) {
       set({
         bootstrapping: false,
-        error: error instanceof Error ? error.message : 'Failed to complete setup'
+        error: formatFriendlyStorageError(error, 'Could not create the workspace at that location.')
       })
+      throw error
     }
   },
 
@@ -1424,6 +1436,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : currentSettings.googleAuth
       })
+      if (patch.focusModeEnabled !== undefined) {
+        localFocusModeOverride = undefined
+      }
+      if (patch.showRightPanel !== undefined) {
+        localRightPanelOverride = undefined
+      }
       set({ settings: nextSettings })
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to update settings' })
@@ -1431,15 +1449,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  toggleLeftSidebar: () =>
+    set((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
+
+  setCompactBibleDrawerOpen: (open) => set({ compactBibleDrawerOpen: open }),
+
+  toggleTypewriterScroll: () =>
+    set((state) => ({ typewriterScroll: !state.typewriterScroll })),
+
   toggleBiblePanel: async () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1200) {
+      set((state) => ({ compactBibleDrawerOpen: !state.compactBibleDrawerOpen }))
+      return
+    }
+
     const settings = get().settings
     if (!settings) {
       return
     }
 
-    await get().updateSettings({
-      showRightPanel: !settings.showRightPanel
-    })
+    const nextShow = !settings.showRightPanel
+    localRightPanelOverride = nextShow
+    set({ settings: { ...settings, showRightPanel: nextShow } })
+    try {
+      await get().updateSettings({ showRightPanel: nextShow })
+    } catch {
+      // Keep local override active across background refreshes until persistence succeeds.
+    }
   },
 
   toggleFocusMode: async () => {
@@ -1448,9 +1484,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    await get().updateSettings({
-      focusModeEnabled: !settings.focusModeEnabled
-    })
+    const nextFocus = !settings.focusModeEnabled
+    localFocusModeOverride = nextFocus
+    // Update UI immediately and keep local override across workspace refreshes so disk errors can never trap Focus Mode.
+    set({ settings: { ...settings, focusModeEnabled: nextFocus } })
+    try {
+      await get().updateSettings({ focusModeEnabled: nextFocus })
+    } catch {
+      // Keep local override active across background refreshes until persistence succeeds.
+    }
   },
 
   rerunSetup: async () => {
@@ -1500,8 +1542,14 @@ function hydrateWorkspaceState(
       ? previousState.selectedBookId
       : snapshot.books.find((book) => book.seriesId === selectedSeriesId)?.id
 
+  const effectiveSettings = {
+    ...snapshot.settings,
+    ...(localFocusModeOverride !== undefined ? { focusModeEnabled: localFocusModeOverride } : {}),
+    ...(localRightPanelOverride !== undefined ? { showRightPanel: localRightPanelOverride } : {})
+  }
+
   set({
-    settings: snapshot.settings,
+    settings: effectiveSettings,
     series: snapshot.series,
     books: snapshot.books,
     chapters: snapshot.chapters,
@@ -1548,6 +1596,24 @@ export function getChapterStatusLabel(status: ChapterStatus): string {
 
 function cloneChapterForSave(chapter: Chapter): Chapter {
   return JSON.parse(JSON.stringify(chapter)) as Chapter
+}
+
+function formatFriendlyStorageError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim()
+  if (/ENOTDIR/i.test(cleaned)) {
+    return 'That path points to a file instead of a folder. Please choose a directory for your workspace.'
+  }
+  if (/EACCES|EPERM/i.test(cleaned)) {
+    return 'WritingTool does not have permission to write to that folder. Please choose another folder.'
+  }
+  if (/EROFS/i.test(cleaned)) {
+    return 'That folder is on a read-only drive. Please choose a writable folder.'
+  }
+  if (/ENOSPC/i.test(cleaned)) {
+    return 'There is not enough free disk space in that location. Free up space or choose another folder.'
+  }
+  return cleaned || fallback
 }
 
 function getChapterSaveSignature(chapter: Chapter | undefined): string {

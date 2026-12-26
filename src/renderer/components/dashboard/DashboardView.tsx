@@ -55,8 +55,8 @@ export function DashboardView(): JSX.Element {
       <div className="flex h-full items-center justify-center px-8">
         <div className="w-full max-w-2xl">
           <EmptyState
-            title="Choose a book"
-            description="The dashboard shows chapter status flow, current word count, and daily goal progress."
+            title="Start your manuscript"
+            description="Create a series and book in the left sidebar to begin drafting chapters, tracking word goals, and building your Story Bible."
           />
         </div>
       </div>
@@ -112,7 +112,7 @@ export function DashboardView(): JSX.Element {
           }
         />
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           <MetricCard
             title="Total Words"
             value={totalWords.toLocaleString()}
@@ -138,7 +138,7 @@ export function DashboardView(): JSX.Element {
             void handleDragEnd(event, setChapterStatus)
           }}
         >
-          <div className="grid gap-4 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {CHAPTER_STATUSES.map((status) => (
               <KanbanColumn
                 key={status}
@@ -150,8 +150,8 @@ export function DashboardView(): JSX.Element {
           </div>
         </DndContext>
 
-        <div className="grid gap-4 lg:grid-cols-[1.4fr,1fr]">
-          <section className="rounded-3xl border border-border bg-panel p-5">
+        <div className="grid gap-4 xl:grid-cols-[1.4fr,1fr]">
+          <section className="min-w-0 rounded-3xl border border-border bg-panel p-5">
             <SectionTitle
               title="Book Overview"
               subtitle="Status totals and rough completion trends."
@@ -164,10 +164,10 @@ export function DashboardView(): JSX.Element {
                   : 0
                 return (
                   <div key={status}>
-                    <div className="mb-1 flex items-center justify-between text-sm">
+                    <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                       <span className="text-text">{STATUS_LABELS[status]}</span>
-                      <span className="text-textMuted">
-                        {count} chapters ({percent}%)
+                      <span className="whitespace-nowrap text-textMuted">
+                        {count} {count === 1 ? 'chapter' : 'chapters'} ({percent}%)
                       </span>
                     </div>
                     <div className="h-2 overflow-hidden rounded-full bg-panelAlt">
@@ -182,7 +182,7 @@ export function DashboardView(): JSX.Element {
             </div>
           </section>
 
-          <section className="rounded-3xl border border-border bg-panel p-5">
+          <section className="min-w-0 rounded-3xl border border-border bg-panel p-5">
             <SectionTitle title="Recent Sessions" subtitle="Words written by day." />
             {recentSessions.length === 0 ? (
               <div className="mt-4 rounded-2xl border border-dashed border-border bg-panelAlt px-4 py-6 text-center text-sm text-textMuted">
@@ -197,9 +197,9 @@ export function DashboardView(): JSX.Element {
                       key={session.date}
                       className="rounded-2xl bg-panelAlt px-4 py-3 text-sm"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-text">{session.date}</span>
-                        <span className="font-medium text-textMuted">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="whitespace-nowrap text-text">{session.date}</span>
+                        <span className="whitespace-nowrap font-medium text-textMuted">
                           {session.wordsWritten.toLocaleString()} words ({pct}%)
                         </span>
                       </div>
@@ -224,8 +224,19 @@ export function DashboardView(): JSX.Element {
         title="Book Details & Word Goal"
         description="Update book title, subtitle, and target manuscript word count."
         maxWidthClass="max-w-lg"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" type="button" onClick={() => setBookModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="book-details-form">
+              Save Book Details
+            </Button>
+          </div>
+        }
       >
         <form
+          id="book-details-form"
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault()
@@ -269,12 +280,6 @@ export function DashboardView(): JSX.Element {
               onChange={(event) => setBookGoalDraft(event.target.value)}
             />
           </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" type="button" onClick={() => setBookModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit">Save Book Details</Button>
-          </div>
         </form>
       </Modal>
     </div>
@@ -293,9 +298,9 @@ function MetricCard({
   progressPercent?: number
 }): JSX.Element {
   return (
-    <div className="rounded-3xl border border-border bg-panel p-5">
+    <div className="min-w-0 rounded-3xl border border-border bg-panel p-5">
       <div className="text-sm text-textMuted">{title}</div>
-      <div className="mt-2 text-3xl font-semibold text-text">{value}</div>
+      <div className="mt-2 break-words text-2xl font-semibold text-text xl:text-3xl">{value}</div>
       <div className="mt-2 text-sm text-textMuted">{detail}</div>
       {typeof progressPercent === 'number' ? (
         <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-panelAlt">

@@ -99,11 +99,17 @@ export function registerFileHandlers(ipcMain: IpcMain): void {
   ipcMain.handle('workspace:update-settings', async (_event, rawSettings: unknown) => {
     const settings = validateAppSettingsInput(rawSettings)
     const saved = await saveSettings(settings)
-    await updateBootstrapState((bootstrap) => ({
-      ...bootstrap,
-      storagePathOverride: saved.storagePath,
-      hasCompletedSetup: saved.hasCompletedSetup
-    }))
+    const bootstrap = await readBootstrapState()
+    if (
+      bootstrap.storagePathOverride !== saved.storagePath ||
+      bootstrap.hasCompletedSetup !== saved.hasCompletedSetup
+    ) {
+      await updateBootstrapState((current) => ({
+        ...current,
+        storagePathOverride: saved.storagePath,
+        hasCompletedSetup: saved.hasCompletedSetup
+      }))
+    }
     return saved
   })
 

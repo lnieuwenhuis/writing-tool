@@ -194,6 +194,15 @@ function App(): JSX.Element {
         return
       }
 
+      if (event.key === 'F11') {
+        const hasDialog = Boolean(document.querySelector('[role="dialog"]'))
+        if (!hasDialog) {
+          event.preventDefault()
+          runDeduped('focus-mode', () => void toggleFocusMode())
+        }
+        return
+      }
+
       const modifier = event.metaKey || event.ctrlKey
       if (!modifier || event.altKey) {
         return

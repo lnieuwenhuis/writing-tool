@@ -19,7 +19,7 @@ A local-first desktop writing studio for fiction authors, built with Electron, R
   - Book-wide Search & Replace (`Ctrl/Cmd+Shift+F`) with case-sensitive and whole-word options, pre-replace checkpoints, and cross-mark inline editing.
   - In-chapter Find & Replace (`Ctrl/Cmd+F`).
   - Book word count goals, per-chapter word targets, character count, estimated reading time, daily goal progress bar, and writing streak tracking.
-  - Full Focus Mode (`F11` / `Ctrl/Cmd+Shift+Enter`) with floating word/goal pill and optional Typewriter Scroll.
+  - Full Focus Mode (`F11` / `Ctrl/Cmd+Shift+M`) with floating word/goal pill and optional Typewriter Scroll.
 - **Manuscript Export**:
   - Export full books or selected chapters to **DOCX** (OOXML), **EPUB 3**, and **PDF** (via Electron `printToPDF` with `A4`, `Letter`, or `A5` page sizes).
 - **Optional Google Docs / Drive Integration**:
@@ -31,14 +31,15 @@ A local-first desktop writing studio for fiction authors, built with Electron, R
 | Action | Shortcut |
 | --- | --- |
 | Save chapter | `Ctrl/Cmd + S` |
+| New chapter | `Ctrl/Cmd + N` |
 | Bold / Italic | `Ctrl/Cmd + B` / `Ctrl/Cmd + I` |
 | Find & Replace in chapter | `Ctrl/Cmd + F` |
 | Search & Replace across book | `Ctrl/Cmd + Shift + F` |
 | Toggle Story Bible panel | `Ctrl/Cmd + Shift + B` |
-| Toggle Focus Mode | `F11` or `Ctrl/Cmd + Shift + Enter` (`Esc` to exit) |
+| Toggle Focus Mode | `F11` or `Ctrl/Cmd + Shift + M` (`Esc` to exit) |
 | Export Book | `Ctrl/Cmd + Shift + E` |
-| Dashboard | `Ctrl/Cmd + D` |
-| Insert System Box | `Ctrl/Cmd + Shift + T` |
+| Dashboard | `Ctrl/Cmd + Shift + D` |
+| Previous / Next chapter | `Ctrl/Cmd + [` / `Ctrl/Cmd + ]` |
 
 ## Storage Layout
 

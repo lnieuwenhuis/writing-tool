@@ -89,6 +89,7 @@ async function createWindow(): Promise<void> {
   let readyToClose = false
   let flushAttemptSeq = 0
   let activeFlushAttemptId: number | null = null
+  const { flushWindowState, resumeWindowStatePersistence } = attachWindowStatePersistence(mainWindow)
 
   mainWindow.on('close', (event) => {
     if (readyToClose || mainWindow.isDestroyed()) {
@@ -178,6 +179,7 @@ async function createWindow(): Promise<void> {
         }
         flushInProgress = false
         isAppQuitting = false
+        resumeWindowStatePersistence()
         return
       }
 
@@ -190,6 +192,7 @@ async function createWindow(): Promise<void> {
       // Cancel Close
       flushInProgress = false
       isAppQuitting = false
+      resumeWindowStatePersistence()
     }
 
     const onFlushDone = (
@@ -223,21 +226,31 @@ async function createWindow(): Promise<void> {
       cleanup()
       const attemptId = ++flushAttemptSeq
       activeFlushAttemptId = attemptId
-      timeout = setTimeout(() => {
-        if (activeFlushAttemptId !== attemptId) {
-          return
-        }
-        void handleFlushFailure(
-          'Saving timed out before closing. Your latest edits may not be written to disk yet.'
-        )
-      }, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
-      ipcMain.on('app:flush-complete', onFlushDone)
 
-      if (!mainWindow.webContents.isDestroyed()) {
-        mainWindow.webContents.send('app:flush-before-close', { attemptId })
-      } else {
-        finishClose()
-      }
+      // Persist window bounds BEFORE asking the renderer for its final chapter flush acknowledgment,
+      // so once the renderer confirms all edits are saved the window closes immediately with zero gap.
+      void flushWindowState()
+        .catch(() => undefined)
+        .finally(() => {
+          if (activeFlushAttemptId !== attemptId || readyToClose) {
+            return
+          }
+          timeout = setTimeout(() => {
+            if (activeFlushAttemptId !== attemptId) {
+              return
+            }
+            void handleFlushFailure(
+              'Saving timed out before closing. Your latest edits may not be written to disk yet.'
+            )
+          }, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
+          ipcMain.on('app:flush-complete', onFlushDone)
+
+          if (!mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('app:flush-before-close', { attemptId })
+          } else {
+            finishClose()
+          }
+        })
     }
 
     startFlush()
@@ -263,7 +276,6 @@ async function createWindow(): Promise<void> {
   }
 
   Menu.setApplicationMenu(buildAppMenu(mainWindow))
-  attachWindowStatePersistence(mainWindow)
 }
 
 app.whenReady().then(() => {
