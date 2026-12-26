@@ -28,6 +28,8 @@ let chapterRestoreSeq = 0
 let loadWorkspaceRequestSeq = 0
 let chapterEditGeneration = 0
 let closeFlushActive = false
+let localFocusModeOverride: boolean | undefined
+let localRightPanelOverride: boolean | undefined
 
 export function getChapterEditGeneration(): number {
   return chapterEditGeneration
@@ -75,6 +77,7 @@ interface AppState {
   searchModalOpen: boolean
   exportModalOpen: boolean
   leftSidebarOpen: boolean
+  compactBibleDrawerOpen: boolean
   typewriterScroll: boolean
   pendingInsertText?: { id: number; text: string }
   pendingSearchHighlight?: { chapterId: string; query: string; caseSensitive?: boolean }
@@ -144,6 +147,7 @@ interface AppState {
   clearPendingSearchHighlight: () => void
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   toggleLeftSidebar: () => void
+  setCompactBibleDrawerOpen: (open: boolean) => void
   toggleTypewriterScroll: () => void
   toggleBiblePanel: () => Promise<void>
   toggleFocusMode: () => Promise<void>
@@ -176,6 +180,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   searchModalOpen: false,
   exportModalOpen: false,
   leftSidebarOpen: true,
+  compactBibleDrawerOpen: false,
   typewriterScroll: false,
   recentSessions: [],
   saveState: 'idle',
@@ -1431,6 +1436,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : currentSettings.googleAuth
       })
+      if (patch.focusModeEnabled !== undefined) {
+        localFocusModeOverride = undefined
+      }
+      if (patch.showRightPanel !== undefined) {
+        localRightPanelOverride = undefined
+      }
       set({ settings: nextSettings })
     } catch (error) {
       set({ error: error instanceof Error ? error.message : 'Failed to update settings' })
@@ -1441,21 +1452,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   toggleLeftSidebar: () =>
     set((state) => ({ leftSidebarOpen: !state.leftSidebarOpen })),
 
+  setCompactBibleDrawerOpen: (open) => set({ compactBibleDrawerOpen: open }),
+
   toggleTypewriterScroll: () =>
     set((state) => ({ typewriterScroll: !state.typewriterScroll })),
 
   toggleBiblePanel: async () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1200) {
+      set((state) => ({ compactBibleDrawerOpen: !state.compactBibleDrawerOpen }))
+      return
+    }
+
     const settings = get().settings
     if (!settings) {
       return
     }
 
     const nextShow = !settings.showRightPanel
+    localRightPanelOverride = nextShow
     set({ settings: { ...settings, showRightPanel: nextShow } })
     try {
       await get().updateSettings({ showRightPanel: nextShow })
     } catch {
-      // Keep UI responsive; updateSettings already surfaces the error banner.
+      // Keep local override active across background refreshes until persistence succeeds.
     }
   },
 
@@ -1466,12 +1485,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const nextFocus = !settings.focusModeEnabled
-    // Update UI immediately so a disk/settings error can never trap the user in Focus Mode.
+    localFocusModeOverride = nextFocus
+    // Update UI immediately and keep local override across workspace refreshes so disk errors can never trap Focus Mode.
     set({ settings: { ...settings, focusModeEnabled: nextFocus } })
     try {
       await get().updateSettings({ focusModeEnabled: nextFocus })
     } catch {
-      // Keep UI responsive; updateSettings already surfaces the error banner.
+      // Keep local override active across background refreshes until persistence succeeds.
     }
   },
 
@@ -1522,8 +1542,14 @@ function hydrateWorkspaceState(
       ? previousState.selectedBookId
       : snapshot.books.find((book) => book.seriesId === selectedSeriesId)?.id
 
+  const effectiveSettings = {
+    ...snapshot.settings,
+    ...(localFocusModeOverride !== undefined ? { focusModeEnabled: localFocusModeOverride } : {}),
+    ...(localRightPanelOverride !== undefined ? { showRightPanel: localRightPanelOverride } : {})
+  }
+
   set({
-    settings: snapshot.settings,
+    settings: effectiveSettings,
     series: snapshot.series,
     books: snapshot.books,
     chapters: snapshot.chapters,

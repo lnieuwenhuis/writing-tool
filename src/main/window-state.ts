@@ -19,6 +19,7 @@ export async function getSavedWindowState(): Promise<{
 
 export function attachWindowStatePersistence(window: BrowserWindow): {
   flushWindowState: () => Promise<void>
+  resumeWindowStatePersistence: () => void
 } {
   let saveTimer: NodeJS.Timeout | undefined
   let closing = false
@@ -82,5 +83,9 @@ export function attachWindowStatePersistence(window: BrowserWindow): {
     ])
   }
 
-  return { flushWindowState }
+  const resumeWindowStatePersistence = (): void => {
+    closing = false
+  }
+
+  return { flushWindowState, resumeWindowStatePersistence }
 }

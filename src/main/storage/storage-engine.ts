@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs, readFileSync, readlinkSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { WorkspaceHealthIssue } from '@shared/types'
 
-const PROCESS_INSTANCE_ID = randomUUID()
+const CURRENT_HOSTNAME = hostname()
+const CURRENT_BOOT_ID = readLinuxBootIdSync()
+const CURRENT_PID_NS = readLinuxPidNamespaceSync()
 const CURRENT_PROC_START_TIME = readProcessStartTimeSync(process.pid)
 const activeLocks = new Map<string, Promise<void>>()
 const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
@@ -21,6 +24,28 @@ const UNSUPPORTED_DIR_SYNC_CODES = new Set([
   'EROFS',
   'ENOSYS'
 ])
+
+function readLinuxBootIdSync(): string | undefined {
+  if (process.platform !== 'linux') {
+    return undefined
+  }
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim() || undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readLinuxPidNamespaceSync(): string | undefined {
+  if (process.platform !== 'linux') {
+    return undefined
+  }
+  try {
+    return readlinkSync('/proc/self/ns/pid') || undefined
+  } catch {
+    return undefined
+  }
+}
 
 function readProcessStartTimeSync(pid: number): string | undefined {
   if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) {
@@ -42,7 +67,9 @@ function readProcessStartTimeSync(pid: number): string | undefined {
 
 interface LockFileRecord {
   pid?: number
-  instanceId?: string
+  hostname?: string
+  bootId?: string
+  pidNamespace?: string
   procStartTime?: string
   token?: string
   createdAt?: number
@@ -65,18 +92,31 @@ function isLockOwnerAlive(record: LockFileRecord): boolean {
   if (typeof record.pid !== 'number' || !Number.isInteger(record.pid) || record.pid <= 0) {
     return false
   }
-  // If our own PID appears with a different instanceId, the previous owner exited and our process reused its PID.
+
+  // If the lock came from another host or a different Linux PID namespace (e.g. another container
+  // sharing a synced folder), our local process table cannot prove whether that remote PID is alive.
+  if (record.hostname && record.hostname !== CURRENT_HOSTNAME) {
+    return true
+  }
+  if (record.pidNamespace && CURRENT_PID_NS && record.pidNamespace !== CURRENT_PID_NS) {
+    return true
+  }
+
+  // Same host rebooted since lock creation: the previous kernel instance is definitely gone.
   if (
-    record.pid === process.pid &&
-    record.instanceId &&
-    record.instanceId !== PROCESS_INSTANCE_ID
+    record.hostname === CURRENT_HOSTNAME &&
+    record.bootId &&
+    CURRENT_BOOT_ID &&
+    record.bootId !== CURRENT_BOOT_ID
   ) {
     return false
   }
+
   if (!isProcessAlive(record.pid)) {
     return false
   }
-  // On Linux, compare kernel process start time so a reused PID in another process is never mistaken for the original owner.
+
+  // Within the verified same Linux PID namespace, a mismatched kernel starttime proves PID reuse.
   if (record.procStartTime) {
     const currentStartTime = readProcessStartTimeSync(record.pid)
     if (currentStartTime && currentStartTime !== record.procStartTime) {
@@ -137,7 +177,9 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
         await recoverHandle.writeFile(
           JSON.stringify({
             pid: process.pid,
-            instanceId: PROCESS_INSTANCE_ID,
+            hostname: CURRENT_HOSTNAME,
+            bootId: CURRENT_BOOT_ID,
+            pidNamespace: CURRENT_PID_NS,
             procStartTime: CURRENT_PROC_START_TIME,
             token: myRecToken,
             targetToken: deadToken,
@@ -273,7 +315,9 @@ async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Pro
         await handle.writeFile(
           JSON.stringify({
             pid: process.pid,
-            instanceId: PROCESS_INSTANCE_ID,
+            hostname: CURRENT_HOSTNAME,
+            bootId: CURRENT_BOOT_ID,
+            pidNamespace: CURRENT_PID_NS,
             procStartTime: CURRENT_PROC_START_TIME,
             token,
             createdAt: Date.now()

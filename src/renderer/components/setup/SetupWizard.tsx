@@ -180,7 +180,9 @@ export function SetupWizard(): JSX.Element {
               />
               <p className="mt-2 text-xs text-textMuted">
                 {trimmedPath
-                  ? `Workspace files will be stored in ${resolvedFinalPath}.`
+                  ? resolvedFinalPath === trimmedPath
+                    ? `Workspace files will be stored in ${resolvedFinalPath}.`
+                    : `New workspaces are created in ${resolvedFinalPath} (existing workspaces at the selected folder are reused directly).`
                   : 'Choose or enter a folder to enable Continue.'}
               </p>
             </div>
@@ -254,8 +256,14 @@ export function SetupWizard(): JSX.Element {
             </div>
 
             <div className="rounded-2xl border border-border bg-panelAlt p-5">
-              <div className="text-sm font-medium text-text">Final workspace folder</div>
+              <div className="text-sm font-medium text-text">Workspace folder</div>
               <div className="mt-2 break-all text-sm text-textMuted">{resolvedFinalPath}</div>
+              {resolvedFinalPath !== trimmedPath ? (
+                <p className="mt-2 text-xs text-textMuted">
+                  If an existing {APP_NAME} workspace already lives directly inside {trimmedPath},
+                  it will be opened in place.
+                </p>
+              ) : null}
             </div>
 
             <div className="flex justify-between">

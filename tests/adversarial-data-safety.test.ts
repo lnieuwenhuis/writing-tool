@@ -1,7 +1,7 @@
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync, readlinkSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createBook, getBook } from '../src/main/storage/book-storage'
@@ -518,16 +518,38 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
     expect(snapshots.some((s) => s.id === res.checkpointIds?.[c1.id])).toBe(true)
   })
 
-  it('recovers stale cross-process lock when PID is reused by a new process instance', async () => {
+  it('recovers stale cross-process lock when PID is reused in the same Linux PID namespace and preserves foreign-namespace live locks', async () => {
     const targetFile = join(storagePath, 'bootstrap.json')
     const lockFile = `${targetFile}.wtlock`
+    const currentPidNs =
+      process.platform === 'linux'
+        ? (() => {
+            try {
+              return readlinkSync('/proc/self/ns/pid')
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
+    const currentBootId =
+      process.platform === 'linux'
+        ? (() => {
+            try {
+              return readFileSync('/proc/sys/kernel/random/boot_id', 'utf-8').trim()
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
 
-    // Simulate a crashed previous run whose PID happened to match our current PID (e.g. fresh container)
+    // Simulate a crashed previous process in the same PID namespace whose PID was reused (different kernel starttime)
     await fs.writeFile(
       lockFile,
       JSON.stringify({
         pid: process.pid,
-        instanceId: 'crashed-previous-instance-uuid',
+        hostname: hostname(),
+        bootId: currentBootId,
+        pidNamespace: currentPidNs,
         procStartTime: '1',
         token: `${process.pid}-crashed-previous-token`,
         createdAt: Date.now()
@@ -540,6 +562,27 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
       entered = true
     })
     expect(entered).toBe(true)
+    await expect(fs.access(lockFile)).rejects.toThrow()
+
+    // Also verify a rebooted-host lock (same hostname, old bootId) is recovered safely
+    await fs.writeFile(
+      lockFile,
+      JSON.stringify({
+        pid: process.pid,
+        hostname: hostname(),
+        bootId: '00000000-0000-0000-0000-000000000000',
+        pidNamespace: currentPidNs,
+        token: `${process.pid}-pre-reboot-token`,
+        createdAt: Date.now()
+      }),
+      'utf-8'
+    )
+
+    let enteredAfterReboot = false
+    await withFileLock(targetFile, async () => {
+      enteredAfterReboot = true
+    })
+    expect(enteredAfterReboot).toBe(true)
     await expect(fs.access(lockFile)).rejects.toThrow()
   })
 })

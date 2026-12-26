@@ -25,6 +25,8 @@ export function AppShell(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
   const recentSessions = useAppStore((state) => state.recentSessions)
   const leftSidebarOpen = useAppStore((state) => state.leftSidebarOpen)
+  const compactBibleOpen = useAppStore((state) => state.compactBibleDrawerOpen)
+  const setCompactBibleOpen = useAppStore((state) => state.setCompactBibleDrawerOpen)
   const typewriterScroll = useAppStore((state) => state.typewriterScroll)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const toggleLeftSidebar = useAppStore((state) => state.toggleLeftSidebar)
@@ -36,7 +38,8 @@ export function AppShell(): JSX.Element {
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440
   )
-  const [compactBibleOpen, setCompactBibleOpen] = useState(false)
+  const compactDrawerRef = useRef<HTMLDivElement | null>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     setSidebarWidth(settings?.leftSidebarWidthPx ?? 300)
@@ -53,33 +56,85 @@ export function AppShell(): JSX.Element {
 
   const isCompactViewport = viewportWidth < COMPACT_VIEWPORT_BREAKPOINT
   const prevCompactRef = useRef(isCompactViewport)
-  const prevShowRightRef = useRef(settings?.showRightPanel)
 
-  // Collapse drawer cleanly when shrinking into compact width.
+  // Collapse drawer cleanly when crossing the compact breakpoint.
   useEffect(() => {
-    if (isCompactViewport && !prevCompactRef.current) {
+    if (isCompactViewport !== prevCompactRef.current) {
       setCompactBibleOpen(false)
     }
     prevCompactRef.current = isCompactViewport
-  }, [isCompactViewport])
-
-  // Keep Ctrl/Cmd+Shift+B responsive on compact viewports by mirroring showRightPanel toggles into the drawer.
-  useEffect(() => {
-    if (
-      isCompactViewport &&
-      prevShowRightRef.current !== undefined &&
-      settings?.showRightPanel !== prevShowRightRef.current
-    ) {
-      setCompactBibleOpen((current) => !current)
-    }
-    prevShowRightRef.current = settings?.showRightPanel
-  }, [isCompactViewport, settings?.showRightPanel])
+  }, [isCompactViewport, setCompactBibleOpen])
 
   const effectiveSidebarWidth = isCompactViewport ? Math.min(sidebarWidth, 240) : sidebarWidth
   const showDockedLeft = !settings?.focusModeEnabled && leftSidebarOpen
   const showDockedRight =
     !settings?.focusModeEnabled && !isCompactViewport && Boolean(settings?.showRightPanel)
   const showOverlayRight = !settings?.focusModeEnabled && isCompactViewport && compactBibleOpen
+
+  // Contain keyboard focus and support Escape dismissal when the compact Story Bible overlay is open.
+  useEffect(() => {
+    if (!showOverlayRight) {
+      return
+    }
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    const frame = window.requestAnimationFrame(() => {
+      const container = compactDrawerRef.current
+      if (!container) {
+        return
+      }
+      const focusables = getDrawerFocusableElements(container)
+      ;(focusables[0] ?? container).focus()
+    })
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      // Do not intercept if a nested modal (e.g. Edit/Delete Bible Entry) is stacked above the drawer.
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'))
+      const topDialog = dialogs[dialogs.length - 1]
+      if (topDialog && compactDrawerRef.current && !compactDrawerRef.current.contains(topDialog) && topDialog !== compactDrawerRef.current) {
+        return
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setCompactBibleOpen(false)
+        return
+      }
+
+      if (event.key === 'Tab' && compactDrawerRef.current) {
+        const focusables = getDrawerFocusableElements(compactDrawerRef.current)
+        if (focusables.length === 0) {
+          event.preventDefault()
+          compactDrawerRef.current.focus()
+          return
+        }
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const active = document.activeElement
+        if (!compactDrawerRef.current.contains(active)) {
+          event.preventDefault()
+          ;(event.shiftKey ? last : first).focus()
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener('keydown', onKeyDown)
+      const previous = previousFocusRef.current
+      if (previous && previous.isConnected) {
+        previous.focus()
+      }
+    }
+  }, [showOverlayRight, setCompactBibleOpen])
 
   const gridTemplateColumns = useMemo(() => {
     if (settings?.focusModeEnabled) {
@@ -116,11 +171,7 @@ export function AppShell(): JSX.Element {
   const bibleVisible = isCompactViewport ? compactBibleOpen : settings.showRightPanel
 
   const handleToggleBible = (): void => {
-    if (isCompactViewport) {
-      setCompactBibleOpen((current) => !current)
-    } else {
-      void toggleBiblePanel()
-    }
+    void toggleBiblePanel()
   }
 
   return (
@@ -198,7 +249,14 @@ export function AppShell(): JSX.Element {
             className="flex-1 cursor-default"
             onClick={() => setCompactBibleOpen(false)}
           />
-          <div className="relative h-full w-[340px] max-w-[90vw] shadow-2xl">
+          <div
+            ref={compactDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Story Bible"
+            tabIndex={-1}
+            className="relative h-full w-[340px] max-w-[90vw] shadow-2xl outline-none"
+          >
             <BiblePanel onClose={() => setCompactBibleOpen(false)} />
           </div>
         </div>
@@ -273,4 +331,18 @@ export function AppShell(): JSX.Element {
 function getLocalDate(): string {
   const date = new Date()
   return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, '0')}-${`${date.getDate()}`.padStart(2, '0')}`
+}
+
+function getDrawerFocusableElements(container: HTMLElement): HTMLElement[] {
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled]):not([type="hidden"])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(', ')
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => el.offsetParent !== null || el.getClientRects().length > 0
+  )
 }

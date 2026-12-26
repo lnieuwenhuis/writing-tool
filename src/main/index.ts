@@ -89,7 +89,7 @@ async function createWindow(): Promise<void> {
   let readyToClose = false
   let flushAttemptSeq = 0
   let activeFlushAttemptId: number | null = null
-  const { flushWindowState } = attachWindowStatePersistence(mainWindow)
+  const { flushWindowState, resumeWindowStatePersistence } = attachWindowStatePersistence(mainWindow)
 
   mainWindow.on('close', (event) => {
     if (readyToClose || mainWindow.isDestroyed()) {
@@ -115,15 +115,13 @@ async function createWindow(): Promise<void> {
       ipcMain.removeListener('app:flush-complete', onFlushDone)
     }
 
-    const finishClose = async (): Promise<void> => {
+    const finishClose = (): void => {
       if (readyToClose) {
         return
       }
       readyToClose = true
       flushInProgress = false
       cleanup()
-      // Wait for window bounds persistence to finish so bootstrap.json.wtlock is cleanly released before exit.
-      await flushWindowState().catch(() => undefined)
       if (!mainWindow.isDestroyed()) {
         mainWindow.close()
       }
@@ -138,7 +136,7 @@ async function createWindow(): Promise<void> {
     ): Promise<void> => {
       cleanup()
       if (mainWindow.isDestroyed()) {
-        void finishClose()
+        finishClose()
         return
       }
 
@@ -181,18 +179,20 @@ async function createWindow(): Promise<void> {
         }
         flushInProgress = false
         isAppQuitting = false
+        resumeWindowStatePersistence()
         return
       }
 
       const discardIndex = fallbackChapterJson ? 3 : 2
       if (choice.response === discardIndex) {
-        void finishClose()
+        finishClose()
         return
       }
 
       // Cancel Close
       flushInProgress = false
       isAppQuitting = false
+      resumeWindowStatePersistence()
     }
 
     const onFlushDone = (
@@ -219,28 +219,38 @@ async function createWindow(): Promise<void> {
         )
         return
       }
-      void finishClose()
+      finishClose()
     }
 
     const startFlush = (): void => {
       cleanup()
       const attemptId = ++flushAttemptSeq
       activeFlushAttemptId = attemptId
-      timeout = setTimeout(() => {
-        if (activeFlushAttemptId !== attemptId) {
-          return
-        }
-        void handleFlushFailure(
-          'Saving timed out before closing. Your latest edits may not be written to disk yet.'
-        )
-      }, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
-      ipcMain.on('app:flush-complete', onFlushDone)
 
-      if (!mainWindow.webContents.isDestroyed()) {
-        mainWindow.webContents.send('app:flush-before-close', { attemptId })
-      } else {
-        void finishClose()
-      }
+      // Persist window bounds BEFORE asking the renderer for its final chapter flush acknowledgment,
+      // so once the renderer confirms all edits are saved the window closes immediately with zero gap.
+      void flushWindowState()
+        .catch(() => undefined)
+        .finally(() => {
+          if (activeFlushAttemptId !== attemptId || readyToClose) {
+            return
+          }
+          timeout = setTimeout(() => {
+            if (activeFlushAttemptId !== attemptId) {
+              return
+            }
+            void handleFlushFailure(
+              'Saving timed out before closing. Your latest edits may not be written to disk yet.'
+            )
+          }, FLUSH_BEFORE_CLOSE_TIMEOUT_MS)
+          ipcMain.on('app:flush-complete', onFlushDone)
+
+          if (!mainWindow.webContents.isDestroyed()) {
+            mainWindow.webContents.send('app:flush-before-close', { attemptId })
+          } else {
+            finishClose()
+          }
+        })
     }
 
     startFlush()

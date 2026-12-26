@@ -140,6 +140,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
   const [replaceText, setReplaceText] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [activeMatchIndex, setActiveMatchIndex] = useState(0)
+  const [editorDocVersion, setEditorDocVersion] = useState(0)
   const typewriterScroll = useAppStore((state) => state.typewriterScroll)
   const toggleTypewriterScroll = useAppStore((state) => state.toggleTypewriterScroll)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
@@ -223,6 +224,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       plugins: editor.state.plugins
     })
     editor.view.updateState(freshState)
+    setEditorDocVersion((version) => version + 1)
   }, [authoritativeContentVersion, chapterContentKey, currentChapter.id, editor, isChapterDirty])
 
   useEffect(() => {
@@ -378,7 +380,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     }
     return findMatchesInEditor(editor, findQuery, caseSensitive)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, findOpen, findQuery, caseSensitive, chapterContentKey, authoritativeContentVersion])
+  }, [editor, findOpen, findQuery, caseSensitive, chapterContentKey, editorDocVersion])
 
   // Render visible inline decorations for all matches + active match even while the Find input has focus.
   useEffect(() => {
@@ -394,37 +396,56 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       } satisfies FindHighlightMeta)
       .setMeta('addToHistory', false)
     editor.view.dispatch(tr)
-  }, [editor, findOpen, matches, activeMatchIndex])
+  }, [editor, findOpen, matches, activeMatchIndex, editorDocVersion])
 
   const jumpToMatch = (nextIndex: number): void => {
-    if (!editor || matches.length === 0) {
+    if (!editor || !findQuery.trim()) {
       return
     }
-    const wrapped = ((nextIndex % matches.length) + matches.length) % matches.length
+    const liveMatches = findMatchesInEditor(editor, findQuery, caseSensitive)
+    if (liveMatches.length === 0) {
+      return
+    }
+    const wrapped = ((nextIndex % liveMatches.length) + liveMatches.length) % liveMatches.length
     setActiveMatchIndex(wrapped)
-    const range = matches[wrapped]
+    const range = liveMatches[wrapped]
     editor.chain().focus().setTextSelection(range).scrollIntoView().run()
   }
 
   const replaceCurrentMatch = (): void => {
-    if (!editor || matches.length === 0) {
+    if (!editor || !findQuery.trim()) {
       return
     }
-    const idx = Math.min(activeMatchIndex, matches.length - 1)
-    const range = matches[idx]
+    const liveMatches = findMatchesInEditor(editor, findQuery, caseSensitive)
+    if (liveMatches.length === 0) {
+      return
+    }
+    const idx = Math.min(activeMatchIndex, liveMatches.length - 1)
+    const range = liveMatches[idx]
+    const docSize = editor.state.doc.content.size
+    if (range.from < 0 || range.to > docSize || range.from >= range.to) {
+      return
+    }
     editor.view.dispatch(editor.state.tr.insertText(replaceText, range.from, range.to))
     editor.commands.focus()
   }
 
   const replaceAllMatches = (): void => {
-    if (!editor || matches.length === 0) {
+    if (!editor || !findQuery.trim()) {
+      return
+    }
+    const liveMatches = findMatchesInEditor(editor, findQuery, caseSensitive)
+    if (liveMatches.length === 0) {
       return
     }
     const { tr } = editor.state
+    const docSize = editor.state.doc.content.size
     // Apply from end to start so earlier positions remain valid.
-    for (let i = matches.length - 1; i >= 0; i -= 1) {
-      const range = matches[i]
-      tr.insertText(replaceText, range.from, range.to)
+    for (let i = liveMatches.length - 1; i >= 0; i -= 1) {
+      const range = liveMatches[i]
+      if (range.from >= 0 && range.to <= docSize && range.from < range.to) {
+        tr.insertText(replaceText, range.from, range.to)
+      }
     }
     editor.view.dispatch(tr)
   }
