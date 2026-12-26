@@ -1,4 +1,4 @@
-import { generateHTML, generateJSON } from '@tiptap/html'
+import { generateHTML, generateJSON } from '@tiptap/html/server'
 import type { JSONContent } from '@tiptap/core'
 import { createRichTextBaseExtensions } from '@shared/editor/rich-text-extensions'
 
