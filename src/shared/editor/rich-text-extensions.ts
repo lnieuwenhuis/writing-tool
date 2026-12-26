@@ -1,10 +1,12 @@
 import type { Extensions, JSONContent } from '@tiptap/core'
 import StarterKitModule from '@tiptap/starter-kit'
 import TypographyModule from '@tiptap/extension-typography'
-import TableModule from '@tiptap/extension-table'
-import TableRowModule from '@tiptap/extension-table-row'
-import TableHeaderModule from '@tiptap/extension-table-header'
-import TableCellModule from '@tiptap/extension-table-cell'
+import {
+  Table as TableBase,
+  TableCell as TableCellBase,
+  TableHeader as TableHeaderBase,
+  TableRow as TableRowBase
+} from '@tiptap/extension-table'
 import { SceneDividerBase } from './scene-divider-base'
 
 type ConfigurableExtension = {
@@ -12,15 +14,46 @@ type ConfigurableExtension = {
 }
 
 type ExtendableExtension = {
+  name?: string
   extend: (config: Record<string, unknown>) => unknown
 }
 
-const StarterKit = resolveExtension<ConfigurableExtension>(StarterKitModule, 'StarterKit')
+const BaseStarterKit = resolveExtension<ConfigurableExtension & ExtendableExtension>(
+  StarterKitModule,
+  'StarterKit'
+)
+// Preserve TipTap v2's exact orderedList attribute schema (without v3's `type: null`) so legacy chapters round-trip unchanged.
+const StarterKit = BaseStarterKit.extend({
+  addExtensions() {
+    const parentExtensions =
+      typeof this.parent === 'function' ? (this.parent() as ExtendableExtension[]) : []
+    return parentExtensions.map((ext) =>
+      ext?.name === 'orderedList' && typeof ext.extend === 'function'
+        ? ext.extend({
+            addAttributes() {
+              const parentAttributes =
+                typeof this.parent === 'function' ? (this.parent() as Record<string, unknown>) : {}
+              const rest = { ...parentAttributes }
+              delete rest.type
+              return rest
+            }
+          })
+        : ext
+    )
+  }
+}) as ConfigurableExtension
+
 const Typography = resolveExtension(TypographyModule, 'Typography')
-const Table = extendWithStyleAttribute(resolveExtension<ConfigurableExtension & ExtendableExtension>(TableModule, 'Table'))
-const TableRow = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(TableRowModule, 'TableRow'))
-const TableHeader = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(TableHeaderModule, 'TableHeader'))
-const TableCell = extendWithStyleAttribute(resolveExtension<ExtendableExtension>(TableCellModule, 'TableCell'))
+const Table = extendWithStyleAttribute(
+  TableBase as unknown as ConfigurableExtension & ExtendableExtension
+)
+const TableRow = extendWithStyleAttribute(TableRowBase as unknown as ExtendableExtension)
+const TableHeader = extendWithStyleAttribute(TableHeaderBase as unknown as ExtendableExtension, {
+  omitAlign: true
+})
+const TableCell = extendWithStyleAttribute(TableCellBase as unknown as ExtendableExtension, {
+  omitAlign: true
+})
 
 export function createRichTextBaseExtensions(options?: {
   sceneDividerExtension?: unknown
@@ -29,7 +62,11 @@ export function createRichTextBaseExtensions(options?: {
     StarterKit.configure({
       heading: {
         levels: [1, 2, 3]
-      }
+      },
+      // Keep the exact v2 document schema so legacy chapters round-trip without extra trailing nodes or auto-links.
+      link: false,
+      underline: false,
+      trailingNode: false
     }),
     Typography,
     (Table as ConfigurableExtension).configure({
@@ -54,11 +91,19 @@ export function hasNodeType(content: JSONContent | undefined, nodeType: string):
   return (content.content ?? []).some((node) => hasNodeType(node, nodeType))
 }
 
-function extendWithStyleAttribute(extension: ExtendableExtension): unknown {
+function extendWithStyleAttribute(
+  extension: ExtendableExtension,
+  options?: { omitAlign?: boolean }
+): unknown {
   return extension.extend({
     addAttributes() {
       const parentAttributes =
-        typeof this.parent === 'function' ? (this.parent() as Record<string, unknown>) : {}
+        typeof this.parent === 'function' ? { ...(this.parent() as Record<string, unknown>) } : {}
+
+      if (options?.omitAlign) {
+        // WritingTool stores cell alignment in the `style` attribute for Google Docs compatibility.
+        delete parentAttributes.align
+      }
 
       return {
         ...parentAttributes,
