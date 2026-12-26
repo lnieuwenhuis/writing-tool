@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { readBootstrapState, writeBootstrapState } from './storage/settings-storage'
+import { readBootstrapState, updateBootstrapState } from './storage/settings-storage'
 
 export async function getSavedWindowState(): Promise<{
   width: number
@@ -17,28 +17,75 @@ export async function getSavedWindowState(): Promise<{
   )
 }
 
-export function attachWindowStatePersistence(window: BrowserWindow): void {
+export function attachWindowStatePersistence(window: BrowserWindow): {
+  flushWindowState: () => Promise<void>
+  resumeWindowStatePersistence: () => void
+} {
   let saveTimer: NodeJS.Timeout | undefined
+  let closing = false
+  let inFlightPersist: Promise<void> = Promise.resolve()
 
-  const saveWindowState = (): void => {
+  const persistSnapshot = (bounds: Electron.Rectangle, isMaximized: boolean): Promise<void> => {
+    const next = inFlightPersist
+      .catch(() => undefined)
+      .then(() =>
+        updateBootstrapState((bootstrap) => ({
+          ...bootstrap,
+          windowState: {
+            ...bounds,
+            isMaximized
+          }
+        })).then(
+          () => undefined,
+          () => undefined
+        )
+      )
+    inFlightPersist = next
+    return next
+  }
+
+  const persistNow = (): Promise<void> => {
+    if (window.isDestroyed()) {
+      return inFlightPersist
+    }
+    return persistSnapshot(window.getBounds(), window.isMaximized())
+  }
+
+  const scheduleSave = (): void => {
+    if (closing) {
+      return
+    }
     if (saveTimer) {
       clearTimeout(saveTimer)
     }
 
-    saveTimer = setTimeout(async () => {
-      const bounds = window.getBounds()
-      const bootstrap = await readBootstrapState()
-      await writeBootstrapState({
-        ...bootstrap,
-        windowState: {
-          ...bounds,
-          isMaximized: window.isMaximized()
-        }
-      })
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined
+      if (!closing) {
+        void persistNow()
+      }
     }, 250)
   }
 
-  window.on('resize', saveWindowState)
-  window.on('move', saveWindowState)
-  window.on('close', saveWindowState)
+  window.on('resize', scheduleSave)
+  window.on('move', scheduleSave)
+
+  const flushWindowState = async (): Promise<void> => {
+    closing = true
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = undefined
+    }
+    const flushPromise = persistNow()
+    await Promise.race([
+      flushPromise,
+      new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 1500))
+    ])
+  }
+
+  const resumeWindowStatePersistence = (): void => {
+    closing = false
+  }
+
+  return { flushWindowState, resumeWindowStatePersistence }
 }

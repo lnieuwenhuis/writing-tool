@@ -1,12 +1,20 @@
 import { google, type docs_v1 } from 'googleapis'
+import { assertLoopbackTestEndpoint } from '../security/url-validation'
 
 export class DocsClient {
   private readonly docs: docs_v1.Docs
 
-  constructor(auth: Parameters<typeof google.docs>[0]['auth']) {
+  constructor(
+    auth: Parameters<typeof google.docs>[0]['auth'],
+    options: { rootUrl?: string } = {}
+  ) {
+    const rootUrl = options.rootUrl
+      ? assertLoopbackTestEndpoint(options.rootUrl, 'Docs rootUrl')
+      : undefined
     this.docs = google.docs({
       version: 'v1',
-      auth
+      auth,
+      rootUrl
     })
   }
 
@@ -20,17 +28,22 @@ export class DocsClient {
 
   async batchUpdate(
     documentId: string,
-    requests: docs_v1.Schema$Request[]
-  ): Promise<void> {
+    requests: docs_v1.Schema$Request[],
+    writeControl?: docs_v1.Schema$WriteControl
+  ): Promise<{ requiredRevisionId?: string }> {
     if (requests.length === 0) {
-      return
+      return {}
     }
 
-    await this.docs.documents.batchUpdate({
+    const response = await this.docs.documents.batchUpdate({
       documentId,
       requestBody: {
-        requests
+        requests,
+        ...(writeControl ? { writeControl } : {})
       }
     })
+    return {
+      requiredRevisionId: response.data.writeControl?.requiredRevisionId ?? undefined
+    }
   }
 }

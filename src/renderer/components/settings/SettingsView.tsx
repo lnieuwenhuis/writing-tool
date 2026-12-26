@@ -8,6 +8,7 @@ export function SettingsView(): JSX.Element {
   const loadWorkspace = useAppStore((state) => state.loadWorkspace)
   const rerunSetup = useAppStore((state) => state.rerunSetup)
   const [draft, setDraft] = useState(settings)
+  const [clientSecretInput, setClientSecretInput] = useState('')
   const [hasLocalEdits, setHasLocalEdits] = useState(false)
   const [googleBusy, setGoogleBusy] = useState<'connect' | 'sync' | 'disconnect' | null>(null)
   const [googleFeedback, setGoogleFeedback] = useState<string>()
@@ -51,9 +52,10 @@ export function SettingsView(): JSX.Element {
     try {
       const connectedSettings = await window.api.google.connect({
         clientId: googleAuth.clientId.trim(),
-        clientSecret: googleAuth.clientSecret?.trim() || undefined
+        clientSecret: clientSecretInput.trim() || undefined
       })
       setDraft(connectedSettings)
+      setClientSecretInput('')
       setHasLocalEdits(false)
 
       const summary = await window.api.google.syncImports()
@@ -62,6 +64,9 @@ export function SettingsView(): JSX.Element {
       setGoogleFeedback(
         `Connected${connectedSettings.googleAuth?.email ? ` as ${connectedSettings.googleAuth.email}` : ''}. Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
       )
+      if (summary.warnings && summary.warnings.length > 0) {
+        setGoogleError(summary.warnings.join(' | '))
+      }
     } catch (error) {
       setGoogleError(error instanceof Error ? error.message : 'Google connection failed')
     } finally {
@@ -87,6 +92,9 @@ export function SettingsView(): JSX.Element {
       setGoogleFeedback(
         `Imported ${summary.chaptersImported} chapter(s), upserted ${summary.bibleEntriesUpserted} bible entries, removed ${summary.bibleEntriesRemoved} stale parsed entries.`
       )
+      if (summary.warnings && summary.warnings.length > 0) {
+        setGoogleError(summary.warnings.join(' | '))
+      }
     } catch (error) {
       setGoogleError(error instanceof Error ? error.message : 'Google sync failed')
     } finally {
@@ -173,16 +181,16 @@ export function SettingsView(): JSX.Element {
           <Card className="p-5">
             <SectionTitle title="Writing Goals" subtitle="Autosave interval and daily targets." />
             <div className="mt-4 space-y-4">
-              <Field label="Autosave Interval (ms)">
+              <Field label="Autosave Interval">
                 <Select
                   value={String(draft.autoSaveIntervalMs)}
                   onChange={(event) =>
                     updateDraft({ ...draft, autoSaveIntervalMs: Number(event.target.value) || 3000 })
                   }
                 >
-                  <option value="2000">2000</option>
-                  <option value="3000">3000</option>
-                  <option value="5000">5000</option>
+                  <option value="2000">Every 2 seconds</option>
+                  <option value="3000">Every 3 seconds</option>
+                  <option value="5000">Every 5 seconds</option>
                 </Select>
               </Field>
               <Field label="Daily Word Goal">
@@ -251,26 +259,35 @@ export function SettingsView(): JSX.Element {
               <Field label="Client Secret (Optional)">
                 <Input
                   type="password"
-                  value={googleAuth.clientSecret ?? ''}
-                  onChange={(event) =>
-                    updateDraft({
-                      ...draft,
-                      googleAuth: {
-                        ...googleAuth,
-                        connected: googleAuth.connected ?? false,
-                        clientSecret: event.target.value
-                      }
-                    })
+                  placeholder={
+                    googleAuth.hasClientSecret
+                      ? 'Stored securely on this device (leave blank to keep)'
+                      : 'Optional for Desktop OAuth clients'
                   }
+                  value={clientSecretInput}
+                  onChange={(event) => setClientSecretInput(event.target.value)}
                 />
               </Field>
               <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
-                Connected: {googleAuth.connected ? `Yes${googleAuth.email ? ` (${googleAuth.email})` : ''}` : 'No'}
+                Connected:{' '}
+                {googleAuth.connected
+                  ? `Yes${googleAuth.email ? ` (${googleAuth.email})` : ''}`
+                  : googleAuth.clientId
+                    ? 'No (reconnect on this device to sync Google Docs)'
+                    : 'No'}
               </div>
-              <div className="rounded-2xl border border-border bg-panelAlt p-4 text-sm text-textMuted">
-                `.gdoc` files only contain document pointers. Actual prose import and bible parsing require this one-time Google connection.
-                Desktop-app OAuth credentials may not include a client secret anymore. If Google doesn't show one, leave it blank. Existing imported docs require full Drive access, and table background colors require the Google Docs API too. If you connected before this change, disconnect and reconnect once after enabling both APIs in the same Google Cloud project.
-              </div>
+              <details className="rounded-2xl border border-border bg-panelAlt px-4 py-3 text-sm text-textMuted">
+                <summary className="cursor-pointer font-medium text-text">
+                  Setup notes for Google Drive &amp; Docs API
+                </summary>
+                <p className="mt-2 leading-relaxed">
+                  Google Drive shortcut files (<code>.gdoc</code>) only store document pointers.
+                  Importing chapter prose and Story Bible entries requires a one-time Google sign-in.
+                  Desktop OAuth clients may not require a client secret — leave it blank if Google
+                  does not show one. Enable both the Google Drive API and Google Docs API in the
+                  same Google Cloud project so chapter text and table colors sync cleanly.
+                </p>
+              </details>
               {googleFeedback ? (
                 <div className="rounded-2xl border border-success/30 bg-success/10 p-4 text-sm text-success">
                   {googleFeedback}
@@ -293,7 +310,7 @@ export function SettingsView(): JSX.Element {
                   {googleBusy === 'sync' ? 'Syncing...' : 'Sync Imported Docs'}
                 </Button>
                 <Button
-                  variant="ghost"
+                  variant="secondary"
                   onClick={() => void handleGoogleDisconnect()}
                   disabled={googleBusy !== null || !googleAuth.connected}
                 >
@@ -309,6 +326,7 @@ export function SettingsView(): JSX.Element {
             variant="ghost"
             onClick={() => {
               setDraft(settings)
+              setClientSecretInput('')
               setHasLocalEdits(false)
             }}
           >

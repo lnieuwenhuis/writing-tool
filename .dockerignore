@@ -1,0 +1,13 @@
+.git
+node_modules
+dist
+out
+.electron-dev-dist
+.eslintcache
+test-results
+playwright-report
+coverage
+.env
+.env.*
+.npmrc
+*.log*

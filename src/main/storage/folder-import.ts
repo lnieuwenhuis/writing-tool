@@ -1,11 +1,18 @@
 import { promises as fs } from 'fs'
 import { basename, dirname, extname, join } from 'path'
 import type { BibleEntry, Book, Chapter, ChapterStatus, Series } from '@shared/types'
-import { createBook, listBooks, updateBook } from './book-storage'
+import { createBook, getBook, listBooks } from './book-storage'
 import { listBibleEntries, saveBibleEntry } from './bible-storage'
-import { createChapter, getChapter, listChapterSummaries, listChapters, updateChapter } from './chapter-storage'
+import {
+  createChapter,
+  getChapter,
+  listChapterSummaries,
+  listChapters,
+  reorderChapters,
+  updateChapter
+} from './chapter-storage'
 import { createSeries, listSeries } from './series-storage'
-import { fileExists, listSubdirectories, readJson } from './storage-engine'
+import { fileExists, listSubdirectories, readExternalJson } from './storage-engine'
 
 const RESERVED_DIR_NAMES = new Set(['WritingTool', 'series', 'sessions'])
 const SUPPORTED_CHAPTER_FILE_EXTENSIONS = new Set(['.gdoc', '.docx', '.doc', '.md', '.txt', '.rtf'])
@@ -121,13 +128,14 @@ async function syncSeriesBible(storagePath: string, series: Series, seriesFolder
     return
   }
 
+  const isGoogleDoc = extname(seriesBibleFile.name).toLowerCase() === '.gdoc'
   await saveBibleEntry(storagePath, {
     id: '',
     categoryId: 'world',
     scope: 'series',
     seriesId: series.id,
     name: stripExtension(seriesBibleFile.name),
-    tags: [IMPORTED_TAG, GOOGLE_DOC_TAG].filter(Boolean),
+    tags: isGoogleDoc ? [IMPORTED_TAG, GOOGLE_DOC_TAG] : [IMPORTED_TAG],
     fields: await buildImportedDocFields(seriesBibleFile.path),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -157,6 +165,7 @@ async function syncBookBible(
     return
   }
 
+  const isGoogleDoc = extname(bookBibleFile.name).toLowerCase() === '.gdoc'
   await saveBibleEntry(storagePath, {
     id: '',
     categoryId: 'arcs',
@@ -164,7 +173,7 @@ async function syncBookBible(
     seriesId: series.id,
     bookId: book.id,
     name: stripExtension(bookBibleFile.name),
-    tags: [IMPORTED_TAG, GOOGLE_DOC_TAG].filter(Boolean),
+    tags: isGoogleDoc ? [IMPORTED_TAG, GOOGLE_DOC_TAG] : [IMPORTED_TAG],
     fields: await buildImportedDocFields(bookBibleFile.path),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -236,15 +245,26 @@ async function syncChapters(
     existingChapters = await listChapters(storagePath, series.id, book.id)
   }
 
-  const orderedChapterIds = (await listChapterSummaries(storagePath, series.id, book.id))
+  const summaries = await listChapterSummaries(storagePath, series.id, book.id)
+  const summaryIdSet = new Set(summaries.map((chapter) => chapter.id))
+  const existingOrder = book.chapterOrder.filter((id) => summaryIdSet.has(id))
+  const existingOrderSet = new Set(existingOrder)
+
+  // Preserve the user's manual chapter order for established chapters; only append newly discovered chapters.
+  const newlyDiscoveredIds = summaries
+    .filter((chapter) => !existingOrderSet.has(chapter.id))
     .sort((left, right) => left.sortOrder - right.sortOrder)
     .map((chapter) => chapter.id)
 
-  if (!sameOrderedValues(book.chapterOrder, orderedChapterIds)) {
-    return updateBook(storagePath, {
-      ...book,
-      chapterOrder: orderedChapterIds
+  const mergedOrder = [...existingOrder, ...newlyDiscoveredIds]
+
+  if (!sameOrderedValues(book.chapterOrder, mergedOrder)) {
+    await reorderChapters(storagePath, {
+      seriesId: series.id,
+      bookId: book.id,
+      chapterOrder: mergedOrder
     })
+    return getBook(storagePath, series.id, book.id)
   }
 
   return book
@@ -302,7 +322,7 @@ async function readGoogleDocPointer(filePath: string): Promise<{
   }
 
   try {
-    const pointer = await readJson<{
+    const pointer = await readExternalJson<{
       doc_id?: string
       resource_key?: string
     }>(filePath)
@@ -311,7 +331,9 @@ async function readGoogleDocPointer(filePath: string): Promise<{
       return {}
     }
 
-    const resourceKeySuffix = pointer.resource_key ? `?resourcekey=${pointer.resource_key}` : ''
+    const resourceKeySuffix = pointer.resource_key
+      ? `?resourcekey=${encodeURIComponent(pointer.resource_key)}`
+      : ''
     return {
       docId: pointer.doc_id,
       docUrl: `https://docs.google.com/document/d/${pointer.doc_id}/edit${resourceKeySuffix}`
@@ -350,7 +372,7 @@ function buildImportedChapterNotes(filePath: string): string {
   const extension = extname(filePath).toLowerCase()
 
   return extension === '.gdoc'
-    ? `Imported source: ${fileName}\nPath: ${filePath}`
+    ? `Imported source: ${fileName}\nPath: ${filePath}\n[google-import-pending]`
     : `Imported source file\nPath: ${filePath}`
 }
 

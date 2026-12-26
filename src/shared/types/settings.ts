@@ -4,6 +4,7 @@ export interface GoogleAuthState {
   connected: boolean
   email?: string
   clientId?: string
+  hasClientSecret?: boolean
   clientSecret?: string
   accessToken?: string
   refreshToken?: string

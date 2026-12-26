@@ -45,10 +45,13 @@ export interface Chapter {
   sortOrder: number
   createdAt: string
   updatedAt: string
+  revision?: number
+  contentHash?: string
   sceneBeats: SceneBeat[]
   content: JSONContent
   notes?: string
   wordCount: number
+  wordCountGoal?: number
 }
 
 export type ChapterSummary = Omit<Chapter, 'content'>
