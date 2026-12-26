@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Extension } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
-import { EditorState } from '@tiptap/pm/state'
+import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import Placeholder from '@tiptap/extension-placeholder'
 import CharacterCount from '@tiptap/extension-character-count'
 import { nanoid } from 'nanoid'
@@ -45,6 +47,53 @@ interface EditorMatchRange {
   from: number
   to: number
 }
+
+interface FindHighlightMeta {
+  ranges: EditorMatchRange[]
+  activeIndex: number
+}
+
+const findHighlightPluginKey = new PluginKey<DecorationSet>('wtFindHighlight')
+
+const FindHighlightExtension = Extension.create({
+  name: 'wtFindHighlight',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: findHighlightPluginKey,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, prev, _oldState, newState) {
+            const meta = tr.getMeta(findHighlightPluginKey) as FindHighlightMeta | undefined
+            if (meta) {
+              if (meta.ranges.length === 0) {
+                return DecorationSet.empty
+              }
+              const docSize = newState.doc.content.size
+              const decorations = meta.ranges
+                .filter((range) => range.from >= 0 && range.to <= docSize && range.from < range.to)
+                .map((range, idx) =>
+                  Decoration.inline(range.from, range.to, {
+                    class: idx === meta.activeIndex ? 'wt-find-match-active' : 'wt-find-match'
+                  })
+                )
+              return DecorationSet.create(newState.doc, decorations)
+            }
+            if (tr.docChanged) {
+              return prev.map(tr.mapping, newState.doc)
+            }
+            return prev
+          }
+        },
+        props: {
+          decorations(state) {
+            return findHighlightPluginKey.getState(state) ?? DecorationSet.empty
+          }
+        }
+      })
+    ]
+  }
+})
 
 export function ChapterEditor(): JSX.Element {
   const currentChapter = useAppStore((state) => state.currentChapter)
@@ -91,7 +140,8 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
   const [replaceText, setReplaceText] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [activeMatchIndex, setActiveMatchIndex] = useState(0)
-  const [typewriterScroll, setTypewriterScroll] = useState(false)
+  const typewriterScroll = useAppStore((state) => state.typewriterScroll)
+  const toggleTypewriterScroll = useAppStore((state) => state.toggleTypewriterScroll)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
 
   const chapterContentKey = useMemo(
@@ -125,7 +175,8 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
         placeholder:
           'Write your prose here. Add a scene beat when you want a planning card before the next scene.'
       }),
-      CharacterCount
+      CharacterCount,
+      FindHighlightExtension
     ],
     editorProps: {
       attributes: {
@@ -144,6 +195,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
   })
 
   const lastAppliedAuthVersionRef = useRef<number>(authoritativeContentVersion)
+  const lastHandledInsertIdRef = useRef<number | null>(null)
   const dirtyMaxWaitTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -246,15 +298,35 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [findOpen])
 
-  // Insert plain text from Story Bible panel without HTML-parsing angle brackets.
+  // Insert plain text from Story Bible panel with smart spacing and without HTML-parsing angle brackets.
   useEffect(() => {
-    if (!editor || !pendingInsertText) {
+    if (!editor || !pendingInsertText || lastHandledInsertIdRef.current === pendingInsertText.id) {
       return
     }
-    const { from, to } = editor.state.selection
-    editor.view.dispatch(editor.state.tr.insertText(pendingInsertText.text, from, to))
-    editor.commands.focus()
+    lastHandledInsertIdRef.current = pendingInsertText.id
+    const textToInsert = pendingInsertText.text
     clearPendingInsert()
+
+    const { from, to } = editor.state.selection
+    const resolvedFrom = editor.state.doc.resolve(from)
+    const resolvedTo = editor.state.doc.resolve(to)
+    const charBefore =
+      resolvedFrom.parentOffset > 0
+        ? resolvedFrom.parent.textBetween(resolvedFrom.parentOffset - 1, resolvedFrom.parentOffset)
+        : ''
+    const charAfter =
+      resolvedTo.parentOffset < resolvedTo.parent.content.size
+        ? resolvedTo.parent.textBetween(resolvedTo.parentOffset, resolvedTo.parentOffset + 1)
+        : ''
+    const needsLeadingSpace =
+      charBefore.length > 0 && !/[\s([{"'“‘—–/-]/.test(charBefore)
+    const needsTrailingSpace =
+      charAfter.length > 0 && !/[\s.,;:!?)\]}"'”’—–/-]/.test(charAfter)
+    const insertValue = `${needsLeadingSpace ? ' ' : ''}${textToInsert}${needsTrailingSpace ? ' ' : ''}`
+
+    editor.view.dispatch(editor.state.tr.insertText(insertValue, from, to))
+    editor.view.dom.focus()
+    editor.commands.focus()
   }, [editor, pendingInsertText, clearPendingInsert])
 
   // Highlight/jump to search match when opened from BookSearchModal.
@@ -306,7 +378,23 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
     }
     return findMatchesInEditor(editor, findQuery, caseSensitive)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, findOpen, findQuery, caseSensitive, chapterContentKey])
+  }, [editor, findOpen, findQuery, caseSensitive, chapterContentKey, authoritativeContentVersion])
+
+  // Render visible inline decorations for all matches + active match even while the Find input has focus.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) {
+      return
+    }
+    const clampedIndex =
+      matches.length === 0 ? -1 : Math.min(Math.max(0, activeMatchIndex), matches.length - 1)
+    const tr = editor.state.tr
+      .setMeta(findHighlightPluginKey, {
+        ranges: findOpen ? matches : [],
+        activeIndex: clampedIndex
+      } satisfies FindHighlightMeta)
+      .setMeta('addToHistory', false)
+    editor.view.dispatch(tr)
+  }, [editor, findOpen, matches, activeMatchIndex])
 
   const jumpToMatch = (nextIndex: number): void => {
     if (!editor || matches.length === 0) {
@@ -418,16 +506,16 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
   return (
     <div className="flex h-full min-h-0 flex-col">
       {!focusMode ? (
-        <div className="border-b border-border bg-panel px-6 py-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">
+        <div className="border-b border-border bg-panel px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="min-w-[200px] flex-1">
               <Input
                 aria-label="Chapter title"
                 value={currentChapter.title}
                 onChange={(event) => updateCurrentChapter({ title: event.target.value })}
-                className="border-none bg-transparent px-0 text-2xl font-semibold focus:border-none"
+                className="border-none bg-transparent px-0 py-0.5 text-xl font-semibold focus:border-none"
               />
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm text-textMuted">
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-textMuted">
                 <span>{currentChapter.wordCount.toLocaleString()} words</span>
                 {chapterGoal && chapterGoalPct !== undefined ? (
                   <span>
@@ -440,41 +528,56 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" type="button" onClick={handleAddBeat} disabled={!editor}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="secondary"
+                type="button"
+                className="h-8 px-2.5 text-xs"
+                onClick={handleAddBeat}
+                disabled={!editor}
+              >
                 Add Beat
               </Button>
               <Button
                 variant={notesOpen || linkedArcItems.length > 0 ? 'secondary' : 'ghost'}
                 type="button"
+                className="h-8 px-2.5 text-xs"
                 onClick={() => setNotesOpen((current) => !current)}
               >
-                <NotebookPen className="mr-1.5 h-4 w-4" />
+                <NotebookPen className="mr-1.5 h-3.5 w-3.5" />
                 Notes &amp; Arc{linkedArcItems.length > 0 ? ` (${linkedArcItems.length})` : ''}
               </Button>
               <Button
                 variant={findOpen ? 'primary' : 'secondary'}
                 type="button"
                 aria-label="Find and replace in chapter"
+                className="h-8 px-2.5"
                 onClick={() => setFindOpen((current) => !current)}
               >
-                <Search className="h-4 w-4" />
+                <Search className="h-3.5 w-3.5" />
               </Button>
-              <Button variant="secondary" type="button" onClick={() => setHistoryOpen(true)}>
-                <History className="mr-1.5 h-4 w-4" />
+              <Button
+                variant="secondary"
+                type="button"
+                className="h-8 px-2.5 text-xs"
+                onClick={() => setHistoryOpen(true)}
+              >
+                <History className="mr-1.5 h-3.5 w-3.5" />
                 History
               </Button>
               <Button
                 variant="secondary"
                 type="button"
-                title="Focus Mode (Ctrl/Cmd+Shift+M)"
+                className="h-8 px-2.5 text-xs"
+                title="Focus Mode (Ctrl/Cmd+Shift+M or F11)"
                 onClick={() => void toggleFocusMode()}
               >
-                <Maximize2 className="mr-1.5 h-4 w-4" />
+                <Maximize2 className="mr-1.5 h-3.5 w-3.5" />
                 Focus
               </Button>
               <Select
                 aria-label="Chapter status"
+                className="h-8 w-auto min-w-[116px] py-1 text-xs"
                 value={currentChapter.status}
                 onChange={(event) =>
                   updateCurrentChapter({
@@ -487,7 +590,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
                 <option value="written">Written</option>
                 <option value="revised">Revised</option>
               </Select>
-              <div className="flex min-w-[130px] items-center justify-end gap-2 text-right text-sm">
+              <div className="flex min-w-[92px] items-center justify-end gap-1.5 text-right text-xs">
                 {saveState === 'saving' ? <span className="text-textMuted">Saving...</span> : null}
                 {saveState === 'saved' && !isChapterDirty ? (
                   <span className="text-success">Saved</span>
@@ -560,10 +663,10 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       ) : null}
 
       {!focusMode && notesOpen ? (
-        <div className="border-b border-border bg-panelAlt px-6 py-4">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+        <div className="border-b border-border bg-panelAlt px-5 py-3.5">
+          <div className="grid gap-4 xl:grid-cols-2">
+            <div className="min-w-0 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="chapter-notes-input"
                   className="text-xs font-semibold uppercase tracking-[0.16em] text-textMuted"
@@ -571,7 +674,9 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
                   Chapter Notes
                 </label>
                 <div className="flex items-center gap-2 text-xs text-textMuted">
-                  <label htmlFor="chapter-word-goal">Word target:</label>
+                  <label htmlFor="chapter-word-goal" className="whitespace-nowrap">
+                    Word target:
+                  </label>
                   <Input
                     id="chapter-word-goal"
                     type="number"
@@ -586,7 +691,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
                         wordCountGoal: parsed && Number.isFinite(parsed) ? parsed : undefined
                       })
                     }}
-                    className="h-7 w-28 px-2 text-xs"
+                    className="h-7 w-24 px-2 text-xs"
                   />
                 </div>
               </div>
@@ -599,7 +704,7 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.16em] text-textMuted">
                 <ScrollText className="h-3.5 w-3.5" />
                 Linked Arc Plans
@@ -723,11 +828,11 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       ) : null}
 
       {!focusMode ? (
-        <div className="border-b border-border bg-panel px-6 py-3">
+        <div className="border-b border-border bg-panel px-5 py-2">
           <Toolbar
             editor={editor}
             typewriterScroll={typewriterScroll}
-            onToggleTypewriter={() => setTypewriterScroll((current) => !current)}
+            onToggleTypewriter={toggleTypewriterScroll}
             onSave={() => void saveCurrentChapter()}
           />
         </div>
@@ -748,15 +853,15 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
       </div>
 
       {!focusMode ? (
-        <div className="border-t border-border bg-panelAlt px-6 py-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4 text-sm text-textMuted">
-              <div className="flex items-center gap-2.5">
+        <div className="border-t border-border bg-panelAlt px-5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-textMuted">
+              <div className="flex items-center gap-2">
                 <span>
                   Daily goal: {todayWords.toLocaleString()} / {dailyGoal.toLocaleString()} (
                   {dailyGoalPct}%)
                 </span>
-                <div className="h-2 w-24 overflow-hidden rounded-full bg-panel">
+                <div className="h-1.5 w-20 overflow-hidden rounded-full bg-panel">
                   <div
                     className="h-full rounded-full bg-accent transition-all"
                     style={{ width: `${dailyGoalPct}%` }}
@@ -766,9 +871,9 @@ function ChapterEditorWorkspace({ currentChapter }: { currentChapter: Chapter })
               <span>Status: {getChapterStatusLabel(currentChapter.status)}</span>
             </div>
 
-            <div className="flex flex-wrap gap-2 text-xs text-textMuted">
+            <div className="flex flex-wrap gap-1.5 text-xs text-textMuted">
               {recentEntries.map((entry) => (
-                <span key={entry.date} className="rounded-full border border-border px-3 py-1">
+                <span key={entry.date} className="whitespace-nowrap rounded-full border border-border px-2.5 py-0.5">
                   {formatDateLabel(entry.date)}: {entry.wordsWritten}
                 </span>
               ))}
@@ -885,74 +990,88 @@ function Toolbar({
   )
   const currentTextAlign = extractStyleProperty(currentCellStyle, 'text-align') ?? 'left'
 
+  const preventFocusLoss = (event: React.MouseEvent): void => {
+    event.preventDefault()
+  }
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-1.5">
       <ToolbarButton
         label="Bold"
         active={editor?.isActive('bold') ?? false}
         onClick={() => editor?.chain().focus().toggleBold().run()}
-        icon={<Bold className="h-4 w-4" />}
+        icon={<Bold className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Italic"
         active={editor?.isActive('italic') ?? false}
         onClick={() => editor?.chain().focus().toggleItalic().run()}
-        icon={<Italic className="h-4 w-4" />}
+        icon={<Italic className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Heading 1"
         active={editor?.isActive('heading', { level: 1 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}
-        icon={<Heading1 className="h-4 w-4" />}
+        icon={<Heading1 className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Heading 2"
         active={editor?.isActive('heading', { level: 2 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}
-        icon={<Heading2 className="h-4 w-4" />}
+        icon={<Heading2 className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Heading 3"
         active={editor?.isActive('heading', { level: 3 }) ?? false}
         onClick={() => editor?.chain().focus().toggleHeading({ level: 3 }).run()}
-        icon={<Heading3 className="h-4 w-4" />}
+        icon={<Heading3 className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Bullet list"
         active={editor?.isActive('bulletList') ?? false}
         onClick={() => editor?.chain().focus().toggleBulletList().run()}
-        icon={<List className="h-4 w-4" />}
+        icon={<List className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Numbered list"
         active={editor?.isActive('orderedList') ?? false}
         onClick={() => editor?.chain().focus().toggleOrderedList().run()}
-        icon={<ListOrdered className="h-4 w-4" />}
+        icon={<ListOrdered className="h-3.5 w-3.5" />}
       />
       <ToolbarButton
         label="Blockquote"
         active={editor?.isActive('blockquote') ?? false}
         onClick={() => editor?.chain().focus().toggleBlockquote().run()}
-        icon={<Quote className="h-4 w-4" />}
+        icon={<Quote className="h-3.5 w-3.5" />}
       />
       <Button
         variant="secondary"
         type="button"
+        className="h-8 px-2.5 text-xs"
+        onMouseDown={preventFocusLoss}
         onClick={() =>
           editor?.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: false }).run()
         }
       >
         Table
       </Button>
-      <Button variant="secondary" type="button" onClick={() => insertSystemBox(editor)}>
+      <Button
+        variant="secondary"
+        type="button"
+        className="h-8 px-2.5 text-xs"
+        onMouseDown={preventFocusLoss}
+        onClick={() => insertSystemBox(editor)}
+      >
         System Box
       </Button>
       {tableActive ? (
         <>
-          <div className="mx-1 h-8 w-px bg-border" />
+          <div className="mx-1 h-6 w-px bg-border" />
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().addRowBefore().run()}
           >
             + Row Above
@@ -960,6 +1079,8 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().addRowAfter().run()}
           >
             + Row Below
@@ -967,6 +1088,8 @@ function Toolbar({
           <Button
             variant="ghost"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().deleteRow().run()}
           >
             Delete Row
@@ -974,6 +1097,8 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().addColumnBefore().run()}
           >
             + Col Left
@@ -981,6 +1106,8 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().addColumnAfter().run()}
           >
             + Col Right
@@ -988,6 +1115,8 @@ function Toolbar({
           <Button
             variant="ghost"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().deleteColumn().run()}
           >
             Delete Col
@@ -995,6 +1124,8 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().mergeOrSplit().run()}
           >
             Merge/Split
@@ -1002,6 +1133,8 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().toggleHeaderRow().run()}
           >
             Header Row
@@ -1009,33 +1142,37 @@ function Toolbar({
           <Button
             variant="secondary"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().toggleHeaderColumn().run()}
           >
             Header Col
           </Button>
-          <label className="flex items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-sm text-textMuted">
+          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-border bg-panel px-2.5 text-xs text-textMuted">
             Fill
             <input
               type="color"
               value={currentFillColor}
-              className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
+              className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
               onChange={(event) =>
                 setCurrentCellStyle(editor, 'background-color', event.target.value)
               }
             />
           </label>
-          <label className="flex items-center gap-2 rounded-xl border border-border bg-panel px-3 py-2 text-sm text-textMuted">
+          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-border bg-panel px-2.5 text-xs text-textMuted">
             Border
             <input
               type="color"
               value={currentBorderColor}
-              className="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
+              className="h-5 w-7 cursor-pointer border-0 bg-transparent p-0"
               onChange={(event) => setCurrentCellStyle(editor, 'border-color', event.target.value)}
             />
           </label>
           <Button
             variant="ghost"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => setCurrentCellStyle(editor, 'background-color', undefined)}
           >
             Clear Fill
@@ -1043,6 +1180,8 @@ function Toolbar({
           <Button
             variant="ghost"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => setCurrentCellStyle(editor, 'border-color', undefined)}
           >
             Clear Border
@@ -1050,7 +1189,7 @@ function Toolbar({
           <Select
             aria-label="Cell text alignment"
             value={currentTextAlign}
-            className="w-auto min-w-[112px]"
+            className="h-8 w-auto min-w-[106px] py-1 text-xs"
             onChange={(event) => setCurrentCellStyle(editor, 'text-align', event.target.value)}
           >
             <option value="left">Align Left</option>
@@ -1060,35 +1199,46 @@ function Toolbar({
           <Button
             variant="ghost"
             type="button"
+            className="h-8 px-2 text-xs"
+            onMouseDown={preventFocusLoss}
             onClick={() => editor?.chain().focus().deleteTable().run()}
           >
             Delete Table
           </Button>
         </>
       ) : null}
-      <ToolbarButton
-        label="Undo"
-        active={false}
-        onClick={() => editor?.chain().focus().undo().run()}
-        icon={<Undo2 className="h-4 w-4" />}
-      />
-      <ToolbarButton
-        label="Redo"
-        active={false}
-        onClick={() => editor?.chain().focus().redo().run()}
-        icon={<Redo2 className="h-4 w-4" />}
-      />
+      <div className="inline-flex items-center gap-1">
+        <ToolbarButton
+          label="Undo"
+          active={false}
+          onClick={() => editor?.chain().focus().undo().run()}
+          icon={<Undo2 className="h-3.5 w-3.5" />}
+        />
+        <ToolbarButton
+          label="Redo"
+          active={false}
+          onClick={() => editor?.chain().focus().redo().run()}
+          icon={<Redo2 className="h-3.5 w-3.5" />}
+        />
+      </div>
       <Button
         variant={typewriterScroll ? 'primary' : 'ghost'}
         type="button"
-        className="h-9 px-2.5 text-xs"
+        className="h-8 px-2.5 text-xs"
+        onMouseDown={preventFocusLoss}
         onClick={onToggleTypewriter}
         title="Keep active line centered vertically"
       >
         Typewriter
       </Button>
       <div className="ml-auto">
-        <Button variant="secondary" type="button" onClick={onSave}>
+        <Button
+          variant="secondary"
+          type="button"
+          className="h-8 px-3 text-xs"
+          onMouseDown={preventFocusLoss}
+          onClick={onSave}
+        >
           Save
         </Button>
       </div>
@@ -1113,11 +1263,12 @@ function ToolbarButton({
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        'rounded-xl border px-3 py-2 text-sm transition',
+        'inline-flex h-8 w-8 items-center justify-center rounded-lg border text-sm transition',
         active
           ? 'border-accent bg-accentMuted/50 text-accent'
-          : 'border-border bg-panel text-textMuted'
+          : 'border-border bg-panel text-textMuted hover:text-text'
       )}
+      onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
       title={label}
     >
@@ -1132,8 +1283,15 @@ function localDate(): string {
 }
 
 function insertSystemBox(editor: ReturnType<typeof useEditor>): void {
+  if (!editor) {
+    return
+  }
+
+  const placeholderMessage = 'Write the system message here.'
+  const insertionStart = editor.state.selection.from
+
   editor
-    ?.chain()
+    .chain()
     .focus()
     .insertContent([
       {
@@ -1167,7 +1325,7 @@ function insertSystemBox(editor: ReturnType<typeof useEditor>): void {
                     content: [
                       {
                         type: 'text',
-                        text: 'Write the system message here.',
+                        text: placeholderMessage,
                         marks: [{ type: 'bold' }]
                       }
                     ]
@@ -1183,6 +1341,23 @@ function insertSystemBox(editor: ReturnType<typeof useEditor>): void {
       }
     ])
     .run()
+
+  // Select the placeholder message inside the new System Box so the writer can type immediately inside it.
+  let targetRange: { from: number; to: number } | undefined
+  editor.state.doc.descendants((node, pos) => {
+    if (targetRange) {
+      return false
+    }
+    if (node.isText && node.text === placeholderMessage && pos >= Math.max(0, insertionStart - 2)) {
+      targetRange = { from: pos, to: pos + node.text.length }
+      return false
+    }
+    return true
+  })
+
+  if (targetRange) {
+    editor.chain().focus().setTextSelection(targetRange).scrollIntoView().run()
+  }
 }
 
 function setCurrentCellStyle(

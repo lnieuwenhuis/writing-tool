@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CornerDownLeft, Eye, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
+import { CornerDownLeft, Eye, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import type { BibleEntry } from '@shared/types'
 import { extractText } from '@shared/utils'
 import { Button, EmptyState, Input, Modal } from '../common/ui'
@@ -7,7 +7,7 @@ import { useAppStore } from '@renderer/stores/use-app-store'
 import { cn } from '@renderer/lib/cn'
 import { decodeHtmlEntities, formatFieldValue } from './BibleModals'
 
-export function BiblePanel(): JSX.Element {
+export function BiblePanel({ onClose }: { onClose?: () => void } = {}): JSX.Element {
   const series = useAppStore((state) => state.series)
   const books = useAppStore((state) => state.books)
   const selectedSeriesId = useAppStore((state) => state.selectedSeriesId)
@@ -107,17 +107,30 @@ export function BiblePanel(): JSX.Element {
             <div className="text-sm font-semibold text-text">Bible</div>
             <div className="mt-1 text-xs text-textMuted">Reference while you draft</div>
           </div>
-          <Button
-            variant="secondary"
-            type="button"
-            aria-label="Add bible entry"
-            className="h-9 px-3"
-            disabled={!canAddEntry}
-            onClick={() => openBibleForm(null)}
-          >
-            <Plus className="mr-2 h-4 w-4" />
-            Add
-          </Button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              variant="secondary"
+              type="button"
+              aria-label="Add bible entry"
+              className="h-9 px-3"
+              disabled={!canAddEntry}
+              onClick={() => openBibleForm(null)}
+            >
+              <Plus className="mr-2 h-4 w-4" />
+              Add
+            </Button>
+            {onClose ? (
+              <Button
+                variant="ghost"
+                type="button"
+                aria-label="Close Story Bible"
+                className="h-9 px-2"
+                onClick={onClose}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            ) : null}
+          </div>
         </div>
 
         <div className="mt-4 flex gap-2">
@@ -172,7 +185,7 @@ export function BiblePanel(): JSX.Element {
           <Input
             value={bibleSearchQuery}
             onChange={(event) => setBibleSearchQuery(event.target.value)}
-            placeholder="Search characters, tags, world details..."
+            placeholder="Search Story Bible..."
             className="pl-9"
             aria-label="Search bible entries"
           />
@@ -218,11 +231,12 @@ export function BiblePanel(): JSX.Element {
                 className="rounded-2xl border border-border bg-panelAlt p-4 transition hover:border-accent/40"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <button
                       type="button"
                       onClick={() => openBibleDetail(entry)}
-                      className="truncate text-left text-sm font-semibold text-text hover:text-accent"
+                      title={displayName}
+                      className="block w-full truncate text-left text-sm font-semibold text-text hover:text-accent"
                     >
                       {displayName}
                     </button>
@@ -247,6 +261,7 @@ export function BiblePanel(): JSX.Element {
                         className="h-8 px-2"
                         title={`Insert "${displayName}" into chapter`}
                         aria-label={`Insert ${displayName} into chapter`}
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={() => requestInsertIntoEditor(displayName)}
                       >
                         <CornerDownLeft className="h-3.5 w-3.5" />

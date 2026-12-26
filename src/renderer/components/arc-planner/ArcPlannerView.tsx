@@ -73,6 +73,7 @@ export function ArcPlannerView({ bookId }: { bookId: string }): JSX.Element {
           actions={
             <Button
               type="button"
+              className="shrink-0 whitespace-nowrap"
               onClick={() => {
                 setEditingEntry(null)
                 setEditorOpen(true)
@@ -100,19 +101,24 @@ export function ArcPlannerView({ bookId }: { bookId: string }): JSX.Element {
             }
           />
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4 xl:grid-cols-2">
             {bookArcEntries.map((entry) => {
               const plannedChapters = normalizeArcChapters(entry)
               return (
-                <article key={entry.id} className="rounded-3xl border border-border bg-panel p-5">
+                <article
+                  key={entry.id}
+                  className="min-w-0 rounded-3xl border border-border bg-panel p-5"
+                >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-xs uppercase tracking-[0.2em] text-textMuted">Arc</div>
-                      <h2 className="mt-2 text-lg font-semibold text-text">
+                    <div className="min-w-0 flex-1">
+                      <div className="whitespace-nowrap text-xs uppercase tracking-[0.2em] text-textMuted">
+                        Arc
+                      </div>
+                      <h2 className="mt-2 break-words text-lg font-semibold text-text">
                         {decodeHtmlEntities(entry.name)}
                       </h2>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex shrink-0 gap-1.5">
                       <Button
                         variant="ghost"
                         type="button"
@@ -309,6 +315,26 @@ function ArcEditorModal({
       title={entry ? 'Edit Arc' : 'New Arc'}
       description="Build an arc chapter by chapter and link each planned chapter to a real draft."
       onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-3">
+          <Button variant="ghost" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => {
+              if (!seriesId) {
+                return
+              }
+
+              void onSave(buildArcEntry(entry, draft, seriesId, bookId))
+            }}
+            disabled={!seriesId || !draft.name.trim()}
+          >
+            Save Arc
+          </Button>
+        </div>
+      }
     >
       <div className="space-y-5">
         <div>
@@ -464,25 +490,6 @@ function ArcEditorModal({
               </div>
             ))
           )}
-        </div>
-
-        <div className="flex justify-end gap-3">
-          <Button variant="ghost" type="button" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              if (!seriesId) {
-                return
-              }
-
-              void onSave(buildArcEntry(entry, draft, seriesId, bookId))
-            }}
-            disabled={!seriesId || !draft.name.trim()}
-          >
-            Save Arc
-          </Button>
         </div>
       </div>
     </Modal>

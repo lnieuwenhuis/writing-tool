@@ -89,6 +89,7 @@ async function createWindow(): Promise<void> {
   let readyToClose = false
   let flushAttemptSeq = 0
   let activeFlushAttemptId: number | null = null
+  const { flushWindowState } = attachWindowStatePersistence(mainWindow)
 
   mainWindow.on('close', (event) => {
     if (readyToClose || mainWindow.isDestroyed()) {
@@ -114,13 +115,15 @@ async function createWindow(): Promise<void> {
       ipcMain.removeListener('app:flush-complete', onFlushDone)
     }
 
-    const finishClose = (): void => {
+    const finishClose = async (): Promise<void> => {
       if (readyToClose) {
         return
       }
       readyToClose = true
       flushInProgress = false
       cleanup()
+      // Wait for window bounds persistence to finish so bootstrap.json.wtlock is cleanly released before exit.
+      await flushWindowState().catch(() => undefined)
       if (!mainWindow.isDestroyed()) {
         mainWindow.close()
       }
@@ -135,7 +138,7 @@ async function createWindow(): Promise<void> {
     ): Promise<void> => {
       cleanup()
       if (mainWindow.isDestroyed()) {
-        finishClose()
+        void finishClose()
         return
       }
 
@@ -183,7 +186,7 @@ async function createWindow(): Promise<void> {
 
       const discardIndex = fallbackChapterJson ? 3 : 2
       if (choice.response === discardIndex) {
-        finishClose()
+        void finishClose()
         return
       }
 
@@ -216,7 +219,7 @@ async function createWindow(): Promise<void> {
         )
         return
       }
-      finishClose()
+      void finishClose()
     }
 
     const startFlush = (): void => {
@@ -236,7 +239,7 @@ async function createWindow(): Promise<void> {
       if (!mainWindow.webContents.isDestroyed()) {
         mainWindow.webContents.send('app:flush-before-close', { attemptId })
       } else {
-        finishClose()
+        void finishClose()
       }
     }
 
@@ -263,7 +266,6 @@ async function createWindow(): Promise<void> {
   }
 
   Menu.setApplicationMenu(buildAppMenu(mainWindow))
-  attachWindowStatePersistence(mainWindow)
 }
 
 app.whenReady().then(() => {

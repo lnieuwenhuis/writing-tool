@@ -31,6 +31,14 @@ export function BookSearchModal(): JSX.Element | null {
   const activeBook = books.find((book) => book.id === selectedBookId)
 
   useEffect(() => {
+    if (!open) {
+      setShowReplace(false)
+      setReplaceMessage(undefined)
+      setSearchError(undefined)
+    }
+  }, [open])
+
+  useEffect(() => {
     if (!open || !selectedSeriesId || !selectedBookId) {
       return
     }
@@ -295,8 +303,8 @@ export function BookSearchModal(): JSX.Element | null {
                       <div className="mt-2 space-y-1.5 text-xs text-textMuted">
                         {hit.snippets.map((snippet, index) => (
                           <div key={index} className="truncate">
-                            <span className="mr-1.5 uppercase text-[10px] opacity-70">
-                              [{snippet.source}]
+                            <span className="mr-1.5 inline-block rounded-md border border-border bg-panel px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-textMuted">
+                              {snippet.source}
                             </span>
                             {snippet.before}
                             <mark className="rounded bg-accent/20 px-0.5 font-semibold text-text">

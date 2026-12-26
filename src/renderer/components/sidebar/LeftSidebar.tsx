@@ -73,19 +73,19 @@ export function LeftSidebar(): JSX.Element {
 
   return (
     <aside className="flex h-full min-h-0 flex-col border-r border-border bg-panel">
-      <div className="border-b border-border px-4 py-4">
-        <div className="flex items-center gap-3">
-          <AppLogo className="h-10 w-10 shrink-0" />
+      <div className="border-b border-border px-4 py-3">
+        <div className="flex items-center gap-2.5">
+          <AppLogo className="h-8 w-8 shrink-0" />
           <div className="min-w-0">
-            <div className="text-lg font-semibold text-text">{APP_NAME}</div>
-            <div className="mt-1 text-xs uppercase tracking-[0.24em] text-textMuted">
+            <div className="text-base font-semibold leading-tight text-text">{APP_NAME}</div>
+            <div className="mt-0.5 text-[11px] uppercase tracking-[0.22em] text-textMuted">
               {APP_TAGLINE}
             </div>
           </div>
         </div>
       </div>
 
-      <div className="space-y-5 overflow-y-auto px-4 py-4">
+      <div className="space-y-3.5 overflow-y-auto px-3.5 py-3">
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <div className="text-xs font-medium uppercase tracking-[0.2em] text-textMuted">
@@ -375,8 +375,9 @@ function InlineCreator({
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder}
         disabled={disabled}
+        className="h-8 px-2.5 py-1 text-xs"
       />
-      <Button type="submit" disabled={disabled || !value.trim()}>
+      <Button type="submit" className="h-8 px-2.5 text-xs" disabled={disabled || !value.trim()}>
         Add
       </Button>
     </form>
@@ -401,7 +402,7 @@ function NavButton({
       type="button"
       disabled={disabled}
       className={cn(
-        'flex w-full items-center gap-3 rounded-xl border px-3 py-2 text-sm transition disabled:cursor-not-allowed disabled:opacity-50',
+        'flex w-full items-center gap-2.5 rounded-xl border px-3 py-1.5 text-sm transition disabled:cursor-not-allowed disabled:opacity-50',
         active
           ? 'border-accent bg-accentMuted/40 text-text'
           : 'border-border bg-panelAlt text-textMuted hover:text-text'

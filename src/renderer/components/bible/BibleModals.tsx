@@ -37,10 +37,26 @@ export function BibleModals(): JSX.Element {
     return books.find((entry) => entry.id === effectiveBookId)?.bibleCategories ?? []
   }, [books, effectiveBookId, effectiveScope, effectiveSeriesId, series])
 
+  const detailCategoryLabel = useMemo(() => {
+    if (!bibleDetailEntry) {
+      return undefined
+    }
+    const list =
+      bibleDetailEntry.scope === 'series'
+        ? series.find((entry) => entry.id === bibleDetailEntry.seriesId)?.bibleCategories ?? []
+        : books.find((entry) => entry.id === bibleDetailEntry.bookId)?.bibleCategories ?? []
+    const matched = list.find((category) => category.id === bibleDetailEntry.categoryId)
+    if (matched) {
+      return matched.label
+    }
+    return bibleDetailEntry.categoryId.charAt(0).toUpperCase() + bibleDetailEntry.categoryId.slice(1)
+  }, [bibleDetailEntry, books, series])
+
   return (
     <>
       <BibleEntryDetailModal
         entry={bibleDetailEntry ?? null}
+        categoryLabel={detailCategoryLabel}
         isEditingChapter={isEditingChapter}
         onClose={() => openBibleDetail(null)}
         onEdit={(entry) => {
@@ -77,12 +93,14 @@ export function BibleModals(): JSX.Element {
 
 function BibleEntryDetailModal({
   entry,
+  categoryLabel,
   isEditingChapter,
   onClose,
   onEdit,
   onInsert
 }: {
   entry: BibleEntry | null
+  categoryLabel?: string
   isEditingChapter: boolean
   onClose: () => void
   onEdit: (entry: BibleEntry) => void
@@ -99,7 +117,20 @@ function BibleEntryDetailModal({
       open={Boolean(entry)}
       onClose={onClose}
       title={displayName}
-      description={`${entry.scope === 'series' ? 'Series' : 'Book'} Story Bible · Category: ${entry.categoryId}`}
+      description={`${entry.scope === 'series' ? 'Series' : 'Book'} Story Bible · ${categoryLabel ?? entry.categoryId}`}
+      footer={
+        <div className="flex justify-end gap-2">
+          {isEditingChapter ? (
+            <Button variant="secondary" type="button" onClick={() => onInsert(displayName)}>
+              <CornerDownLeft className="mr-2 h-4 w-4" />
+              Insert Name
+            </Button>
+          ) : null}
+          <Button type="button" onClick={() => onEdit(entry)}>
+            Edit Entry
+          </Button>
+        </div>
+      }
     >
       <div className="space-y-5">
         {entry.tags.length > 0 ? (
@@ -142,18 +173,6 @@ function BibleEntryDetailModal({
             )
           })}
         </div>
-
-        <div className="flex justify-end gap-2">
-          {isEditingChapter ? (
-            <Button variant="secondary" type="button" onClick={() => onInsert(displayName)}>
-              <CornerDownLeft className="mr-2 h-4 w-4" />
-              Insert Name
-            </Button>
-          ) : null}
-          <Button type="button" onClick={() => onEdit(entry)}>
-            Edit Entry
-          </Button>
-        </div>
       </div>
     </Modal>
   )
@@ -188,6 +207,20 @@ function BibleEntryModal({
       title={entry ? 'Edit Bible Entry' : 'New Bible Entry'}
       description="Organize series and book knowledge into searchable cards."
       onClose={onClose}
+      footer={
+        <div className="flex justify-end gap-3">
+          <Button variant="ghost" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => void onSave(draft)}
+            disabled={!draft.name.trim() || !draft.categoryId || !draft.seriesId}
+          >
+            Save Entry
+          </Button>
+        </div>
+      }
     >
       <div className="space-y-4">
         <div className="grid gap-4 md:grid-cols-2">
@@ -284,19 +317,6 @@ function BibleEntryModal({
               }
             />
           ))}
-        </div>
-
-        <div className="flex justify-end gap-3">
-          <Button variant="ghost" type="button" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={() => void onSave(draft)}
-            disabled={!draft.name.trim() || !draft.categoryId || !draft.seriesId}
-          >
-            Save Entry
-          </Button>
         </div>
       </div>
     </Modal>

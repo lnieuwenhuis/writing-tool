@@ -17,47 +17,70 @@ export async function getSavedWindowState(): Promise<{
   )
 }
 
-export function attachWindowStatePersistence(window: BrowserWindow): void {
+export function attachWindowStatePersistence(window: BrowserWindow): {
+  flushWindowState: () => Promise<void>
+} {
   let saveTimer: NodeJS.Timeout | undefined
-  let closePersisted = false
+  let closing = false
+  let inFlightPersist: Promise<void> = Promise.resolve()
 
-  const persistNow = (): void => {
+  const persistSnapshot = (bounds: Electron.Rectangle, isMaximized: boolean): Promise<void> => {
+    const next = inFlightPersist
+      .catch(() => undefined)
+      .then(() =>
+        updateBootstrapState((bootstrap) => ({
+          ...bootstrap,
+          windowState: {
+            ...bounds,
+            isMaximized
+          }
+        })).then(
+          () => undefined,
+          () => undefined
+        )
+      )
+    inFlightPersist = next
+    return next
+  }
+
+  const persistNow = (): Promise<void> => {
     if (window.isDestroyed()) {
-      return
+      return inFlightPersist
     }
-
-    const bounds = window.getBounds()
-    const isMaximized = window.isMaximized()
-    void updateBootstrapState((bootstrap) => ({
-      ...bootstrap,
-      windowState: {
-        ...bounds,
-        isMaximized
-      }
-    })).catch(() => undefined)
+    return persistSnapshot(window.getBounds(), window.isMaximized())
   }
 
   const scheduleSave = (): void => {
+    if (closing) {
+      return
+    }
     if (saveTimer) {
       clearTimeout(saveTimer)
     }
 
     saveTimer = setTimeout(() => {
       saveTimer = undefined
-      persistNow()
+      if (!closing) {
+        void persistNow()
+      }
     }, 250)
   }
 
   window.on('resize', scheduleSave)
   window.on('move', scheduleSave)
-  window.on('close', () => {
+
+  const flushWindowState = async (): Promise<void> => {
+    closing = true
     if (saveTimer) {
       clearTimeout(saveTimer)
       saveTimer = undefined
     }
-    if (!closePersisted) {
-      closePersisted = true
-      persistNow()
-    }
-  })
+    const flushPromise = persistNow()
+    await Promise.race([
+      flushPromise,
+      new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 1500))
+    ])
+  }
+
+  return { flushWindowState }
 }

@@ -100,6 +100,23 @@ export function ExportBookModal(): JSX.Element | null {
       title={activeBook ? `Export "${activeBook.title}"` : 'Export Book'}
       description="Compile your manuscript into publication-ready DOCX, EPUB 3, or PDF."
       maxWidthClass="max-w-2xl"
+      footer={
+        activeBook ? (
+          <div className="flex justify-end gap-3">
+            <Button variant="ghost" type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={exporting || selectedChapterIds.length === 0}
+              onClick={() => void handleExport()}
+            >
+              <Download className="mr-2 h-4 w-4" />
+              {exporting ? 'Exporting...' : `Export ${format.toUpperCase()}`}
+            </Button>
+          </div>
+        ) : undefined
+      }
     >
       {!activeBook ? (
         <EmptyState
@@ -290,20 +307,6 @@ export function ExportBookModal(): JSX.Element | null {
               <span className="break-all">{exportSuccess}</span>
             </div>
           ) : null}
-
-          <div className="flex justify-end gap-3">
-            <Button variant="ghost" type="button" onClick={() => setOpen(false)}>
-              Close
-            </Button>
-            <Button
-              type="button"
-              disabled={exporting || selectedChapterIds.length === 0}
-              onClick={() => void handleExport()}
-            >
-              <Download className="mr-2 h-4 w-4" />
-              {exporting ? 'Exporting...' : `Export ${format.toUpperCase()}`}
-            </Button>
-          </div>
         </div>
       )}
     </Modal>

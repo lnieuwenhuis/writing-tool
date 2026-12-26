@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { WorkspaceHealthIssue } from '@shared/types'
 
+const PROCESS_INSTANCE_ID = randomUUID()
+const CURRENT_PROC_START_TIME = readProcessStartTimeSync(process.pid)
 const activeLocks = new Map<string, Promise<void>>()
 const recordedHealthIssues = new Map<string, WorkspaceHealthIssue>()
 const quarantinedFileFingerprints = new Map<string, string>()
@@ -20,6 +22,32 @@ const UNSUPPORTED_DIR_SYNC_CODES = new Set([
   'ENOSYS'
 ])
 
+function readProcessStartTimeSync(pid: number): string | undefined {
+  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) {
+    return undefined
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8')
+    const closeParen = stat.lastIndexOf(')')
+    if (closeParen === -1) {
+      return undefined
+    }
+    const fieldsAfterComm = stat.slice(closeParen + 2).trim().split(/\s+/)
+    // Field 22 in /proc/<pid>/stat (starttime) is index 19 after comm (field 2).
+    return fieldsAfterComm[19] || undefined
+  } catch {
+    return undefined
+  }
+}
+
+interface LockFileRecord {
+  pid?: number
+  instanceId?: string
+  procStartTime?: string
+  token?: string
+  createdAt?: number
+}
+
 function isProcessAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false
@@ -33,14 +61,39 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+function isLockOwnerAlive(record: LockFileRecord): boolean {
+  if (typeof record.pid !== 'number' || !Number.isInteger(record.pid) || record.pid <= 0) {
+    return false
+  }
+  // If our own PID appears with a different instanceId, the previous owner exited and our process reused its PID.
+  if (
+    record.pid === process.pid &&
+    record.instanceId &&
+    record.instanceId !== PROCESS_INSTANCE_ID
+  ) {
+    return false
+  }
+  if (!isProcessAlive(record.pid)) {
+    return false
+  }
+  // On Linux, compare kernel process start time so a reused PID in another process is never mistaken for the original owner.
+  if (record.procStartTime) {
+    const currentStartTime = readProcessStartTimeSync(record.pid)
+    if (currentStartTime && currentStartTime !== record.procStartTime) {
+      return false
+    }
+  }
+  return true
+}
+
 const RECOVERY_TOMBSTONE_TTL_MS = 30_000
 
 async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   let deadToken: string | undefined
   try {
     const raw = await fs.readFile(lockPath, 'utf-8')
-    const parsed = JSON.parse(raw) as { pid?: number; token?: string; createdAt?: number }
-    const ownerDead = typeof parsed.pid === 'number' && !isProcessAlive(parsed.pid)
+    const parsed = JSON.parse(raw) as LockFileRecord
+    const ownerDead = typeof parsed.pid === 'number' && !isLockOwnerAlive(parsed)
     if (!ownerDead || !parsed.token) {
       return false
     }
@@ -84,6 +137,8 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
         await recoverHandle.writeFile(
           JSON.stringify({
             pid: process.pid,
+            instanceId: PROCESS_INSTANCE_ID,
+            procStartTime: CURRENT_PROC_START_TIME,
             token: myRecToken,
             targetToken: deadToken,
             createdAt: Date.now()
@@ -104,8 +159,8 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
       // Inspect the holder of this recovery link without unlinking it.
       try {
         const rawRec = await fs.readFile(chainPath, 'utf-8')
-        const parsedRec = JSON.parse(rawRec) as { pid?: number; token?: string }
-        if (typeof parsedRec.pid === 'number' && isProcessAlive(parsedRec.pid)) {
+        const parsedRec = JSON.parse(rawRec) as LockFileRecord
+        if (typeof parsedRec.pid === 'number' && isLockOwnerAlive(parsedRec)) {
           return false
         }
         if (parsedRec.token) {
@@ -137,11 +192,11 @@ async function tryBreakStaleLock(lockPath: string): Promise<boolean> {
   try {
     // Re-read lockPath as the unique authorized recoverer for deadToken and unlink ONLY if deadToken is still present.
     const raw = await fs.readFile(lockPath, 'utf-8')
-    const parsed = JSON.parse(raw) as { pid?: number; token?: string }
+    const parsed = JSON.parse(raw) as LockFileRecord
     if (parsed.token !== deadToken) {
       return false
     }
-    if (typeof parsed.pid === 'number' && isProcessAlive(parsed.pid)) {
+    if (typeof parsed.pid === 'number' && isLockOwnerAlive(parsed)) {
       return false
     }
     await fs.unlink(lockPath).catch(() => undefined)
@@ -216,7 +271,13 @@ async function acquireCrossProcessLock(normalizedKey: string): Promise<() => Pro
       const handle = await fs.open(lockPath, 'wx', 0o600)
       try {
         await handle.writeFile(
-          JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
+          JSON.stringify({
+            pid: process.pid,
+            instanceId: PROCESS_INSTANCE_ID,
+            procStartTime: CURRENT_PROC_START_TIME,
+            token,
+            createdAt: Date.now()
+          }),
           'utf-8'
         )
       } finally {

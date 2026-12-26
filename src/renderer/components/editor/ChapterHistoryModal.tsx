@@ -129,8 +129,31 @@ export function ChapterHistoryModal({
       title={`Version History — ${currentChapter.title}`}
       description="Local snapshots are stored safely in your workspace. Restoring any version automatically creates a Pre-Restore backup of your current draft first."
       maxWidthClass="max-w-4xl"
+      footer={
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-xs text-textMuted">
+            {previewSnapshot
+              ? `${previewSnapshot.wordCount.toLocaleString()} words (${
+                  wordDelta === 0
+                    ? 'same word count as current'
+                    : wordDelta > 0
+                      ? `+${wordDelta.toLocaleString()} words vs current`
+                      : `${wordDelta.toLocaleString()} words vs current`
+                })`
+              : 'Select a snapshot to preview or restore.'}
+          </div>
+          <div className="flex items-center gap-2">
+            {previewSnapshot ? (
+              <Button type="button" disabled={restoring} onClick={() => void handleRestore()}>
+                <RotateCcw className="mr-2 h-4 w-4" />
+                {restoring ? 'Restoring...' : 'Restore This Version'}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      }
     >
-      <div className="space-y-5">
+      <div className="space-y-4">
         <form
           className="flex flex-wrap gap-2"
           onSubmit={(event) => {
@@ -142,7 +165,7 @@ export function ChapterHistoryModal({
             value={checkpointLabel}
             onChange={(event) => setCheckpointLabel(event.target.value)}
             placeholder="Optional checkpoint label (e.g., Before ending rewrite)"
-            className="flex-1"
+            className="min-w-[200px] flex-1"
           />
           <Button type="submit" disabled={creatingCheckpoint}>
             <BookmarkPlus className="mr-2 h-4 w-4" />
@@ -158,8 +181,8 @@ export function ChapterHistoryModal({
             description="Snapshots are captured automatically as you write and save, or you can save a manual checkpoint above."
           />
         ) : (
-          <div className="grid gap-4 md:grid-cols-[280px_minmax(0,1fr)]">
-            <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+          <div className="grid gap-4 md:grid-cols-[260px_minmax(0,1fr)]">
+            <div className="max-h-[42vh] space-y-2 overflow-y-auto pr-1">
               {chapterSnapshots.map((snapshot) => (
                 <button
                   key={snapshot.id}
@@ -191,38 +214,19 @@ export function ChapterHistoryModal({
               ))}
             </div>
 
-            <div className="flex min-h-[300px] flex-col rounded-2xl border border-border bg-panelAlt p-4">
+            <div className="flex max-h-[42vh] min-h-[220px] flex-col rounded-2xl border border-border bg-panelAlt p-4">
               {loadingPreview ? (
                 <div className="flex flex-1 items-center justify-center text-sm text-textMuted">
                   Loading preview...
                 </div>
               ) : previewSnapshot ? (
                 <>
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-                    <div>
-                      <div className="text-sm font-semibold text-text">
-                        {previewSnapshot.title}
-                      </div>
-                      <div className="mt-0.5 text-xs text-textMuted">
-                        {previewSnapshot.wordCount} words (
-                        {wordDelta === 0
-                          ? 'same word count as current'
-                          : wordDelta > 0
-                            ? `+${wordDelta} words vs current`
-                            : `${wordDelta} words vs current`}
-                        )
-                      </div>
+                  <div className="shrink-0 border-b border-border pb-2.5">
+                    <div className="text-sm font-semibold text-text">
+                      {previewSnapshot.title}
                     </div>
-                    <Button
-                      type="button"
-                      disabled={restoring}
-                      onClick={() => void handleRestore()}
-                    >
-                      <RotateCcw className="mr-2 h-4 w-4" />
-                      {restoring ? 'Restoring...' : 'Restore This Version'}
-                    </Button>
                   </div>
-                  <div className="mt-3 max-h-[320px] flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-bg p-3 text-sm leading-relaxed text-text">
+                  <div className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap rounded-xl border border-border bg-bg p-3 text-sm leading-relaxed text-text">
                     {previewText || '(Empty chapter)'}
                   </div>
                 </>

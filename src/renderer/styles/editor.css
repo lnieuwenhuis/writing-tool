@@ -75,12 +75,38 @@
   vertical-align: middle;
 }
 
-/* Keep light-cyan System Boxes readable in dark mode */
+/* Theme System Boxes cleanly in dark mode without losing export styling */
 .dark .ProseMirror td[style*="217, 251, 255"],
 .dark .ProseMirror th[style*="217, 251, 255"],
 .dark .ProseMirror td[style*="#d9fbff"],
 .dark .ProseMirror th[style*="#d9fbff"] {
-  color: #0f172a;
+  background-color: #0e3742 !important;
+  border-color: #38bdf8 !important;
+  color: #e0f7fa !important;
+}
+
+.ProseMirror .wt-find-match {
+  background-color: rgba(250, 204, 21, 0.35);
+  border-radius: 3px;
+  box-decoration-break: clone;
+}
+
+.ProseMirror .wt-find-match-active {
+  background-color: rgba(245, 158, 11, 0.65);
+  outline: 1px solid rgba(217, 119, 6, 0.9);
+  border-radius: 3px;
+  box-decoration-break: clone;
+}
+
+.dark .ProseMirror .wt-find-match {
+  background-color: rgba(250, 204, 21, 0.28);
+  color: #fef9c3;
+}
+
+.dark .ProseMirror .wt-find-match-active {
+  background-color: rgba(245, 158, 11, 0.6);
+  outline: 1px solid rgba(251, 191, 36, 0.95);
+  color: #ffffff;
 }
 
 .ProseMirror td p,

@@ -517,4 +517,29 @@ describe('Adversarial data-safety protections (C2-C4, M2-M5, M7-M9, m3)', () => 
     const snapshots = await listChapterSnapshots(storagePath, c1.id)
     expect(snapshots.some((s) => s.id === res.checkpointIds?.[c1.id])).toBe(true)
   })
+
+  it('recovers stale cross-process lock when PID is reused by a new process instance', async () => {
+    const targetFile = join(storagePath, 'bootstrap.json')
+    const lockFile = `${targetFile}.wtlock`
+
+    // Simulate a crashed previous run whose PID happened to match our current PID (e.g. fresh container)
+    await fs.writeFile(
+      lockFile,
+      JSON.stringify({
+        pid: process.pid,
+        instanceId: 'crashed-previous-instance-uuid',
+        procStartTime: '1',
+        token: `${process.pid}-crashed-previous-token`,
+        createdAt: Date.now()
+      }),
+      'utf-8'
+    )
+
+    let entered = false
+    await withFileLock(targetFile, async () => {
+      entered = true
+    })
+    expect(entered).toBe(true)
+    await expect(fs.access(lockFile)).rejects.toThrow()
+  })
 })
